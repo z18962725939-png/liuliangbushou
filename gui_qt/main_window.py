@@ -697,7 +697,7 @@ class MainWindow(QMainWindow):
 
         nav = QFrame()
         nav.setObjectName("NavBar")
-        nav.setFixedWidth(220)
+        nav.setFixedWidth(200)
         nv = QVBoxLayout(nav)
         nv.setContentsMargins(12, 16, 12, 16)
         nv.setSpacing(4)
