@@ -281,9 +281,18 @@ def load_stylesheet(mode: str) -> str:
         return _FALLBACK_QSS
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            return _inject_assets(fh.read())
+            base = _inject_assets(fh.read())
     except OSError:
-        return _FALLBACK_QSS
+        base = _FALLBACK_QSS
+    # ★ 2026-11-25 v3 外壳：只追加覆盖层，不改原 QSS。
+    #   覆盖层只有导航/按钮/输入框这些"壳"的规则，页面控件不受影响；
+    #   要回退，删掉这三行即可。
+    try:
+        from gui_qt.shell.overlay import overlay_qss
+        base += "\n" + overlay_qss(mode)
+    except Exception:                              # noqa: BLE001
+        pass
+    return base
 
 
 def apply_theme(app: QApplication, mode: str = "light") -> None:
