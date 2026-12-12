@@ -19,8 +19,8 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPainterPath,
-                           QPen, QPolygonF, QRadialGradient)
+from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .motion import RatioAnimation, SmoothValue, count_up, fade_in, mix
@@ -39,50 +39,56 @@ from ..theme import app_font_family
 #   柠檬调深到 #C4F13E（白底上更实）。「sub」用 #566070 而不是方案的
 #   #98A1AF —— 它是 12px 的说明文字（承载信息），要过 WCAG AA。
 _LIGHT = {
-    "canvas": "#F5F6F8",
+    "canvas": "#F1F2F4",
     "card": "#FFFFFF",
-    "card_hover": "#F2F3F5",
-    "border": "#E6E8EC",
-    "border_hover": "#C9CED6",
-    "title": "#98A1AF",          # 小标签（纯装饰，不承载长句）
-    "label": "#566070",          # 行标题
-    "value": "#0B0E14",
-    "sub": "#566070",            # 副说明：正文级，保 4.5:1
-    "accent": "#0B0E14",
-    "acid": "#C4F13E",           # 能量色（badge / 激活），浅色专用
-    "acid_soft": "#F2F7E3",      # v2 宫格图标底（柠檬 12% 叠白）
-    "acid_line": "#C6D8A1",      # v2 宫格 hover / 图标描边
+    "card_hover": "#F7F8FA",
+    # KPI 卡面（设计稿 .kpi 的渐变两端；浅色下就是白 → 极浅灰）
+    "kpi_top": "#FFFFFF",
+    "kpi_bottom": "#FAFBFC",
+    "border": "#E3E6EA",
+    "border_hover": "#CBD0D8",
+    "title": "#8A93A0",          # 小标签（纯装饰，不承载长句）
+    "label": "#4B5563",          # 行标题
+    "value": "#0B0E13",
+    "sub": "#4B5563",            # 副说明：正文级，保 4.5:1
+    "accent": "#E8501F",
+    "acid": "#FF6A3D",           # 能量色（badge / 激活）
+    "acid_soft": "#FFF0EB",      # 宫格图标底（橙 10% 叠白）
+    "acid_line": "#FFC9B4",      # 宫格 hover / 图标描边
     "track": "#EDEFF3",          # 槽：条形榜底、进度槽
     "icon_bg": "#F2F3F5",
-    "ok": "#18A05E",
-    "warn": "#C98A12",
+    "ok": "#1F9D63",
+    "warn": "#B98100",
     "bad": "#C42B2B",
-    "bar": "#0B0E14",
+    "bar": "#E8501F",
 }
 
 _DARK = {
-    "canvas": "#0B0E14",
-    # ★ 2026-10-17 三次改版：跟 dark.qss 对齐（面板抬到 #12171F）。
-    #   这两处必须同步 —— 自绘组件不读 QSS，差一个色值就会出现
-    #   「QSS 的面板是新的、自绘的卡片还是旧的」的拼接感，而且不会报错。
-    "card": "#12171F",
-    "card_hover": "#1A212B",
-    "border": "#232B36",
-    "border_hover": "#2E3846",
-    "title": "#6A7280",
-    "label": "#C7CEDA",
-    "value": "#EDF0F4",
-    "sub": "#6A7280",
-    "accent": "#C8F751",
-    "acid": "#C8F751",
-    "acid_soft": "#202A18",      # v2 宫格图标底（柠檬 10% 叠面板）
-    "acid_line": "#3B4820",
-    "track": "#1C2430",
-    "icon_bg": "#1A212B",
-    "ok": "#5EE39A",             # v2 方案值（原 #34D399，偏暗）
-    "warn": "#FBBF24",
-    "bad": "#F87171",
-    "bar": "#C8F751",
+    # ★ 2026-11-30：整套对齐内容中控台设计稿（app.css）。
+    #   自绘组件不读 QSS —— 这里不同步就会出现「卡片是新的、指标是旧的」，
+    #   而且不报错，只有截图能看出来。
+    "canvas": "#0A0B0E",
+    "card": "#121419",
+    "card_hover": "#1D212A",
+    # 设计稿 .kpi：linear-gradient(180deg, #151821, #111319)
+    "kpi_top": "#151821",
+    "kpi_bottom": "#111319",
+    "border": "#262B36",
+    "border_hover": "#303747",
+    "title": "#7A8395",
+    "label": "#C9D0DC",
+    "value": "#E9ECF2",
+    "sub": "#7A8395",
+    "accent": "#FF6A3D",
+    "acid": "#FF6A3D",
+    "acid_soft": "#2A1B16",      # 宫格图标底（橙 10% 叠面板）
+    "acid_line": "#4A2A1C",
+    "track": "#222733",
+    "icon_bg": "#1D212A",
+    "ok": "#3DDC97",
+    "warn": "#F3C453",
+    "bad": "#FF5D6C",
+    "bar": "#FF6A3D",
 }
 
 
@@ -94,8 +100,8 @@ def palette(mode: str = "light") -> dict:
 # 折线图的序列颜色：第 1 条必须是该主题的结构色（强调主指标），
 # 后续各条保证在两种主题下都分得清，且与柠檬/墨都不撞色。
 _LINE_COLORS = {
-    "light": ["#0B0E14", "#0891B2", "#C2410C", "#7C3AED", "#B45309", "#BE185D"],
-    "dark": ["#C8F751", "#22D3EE", "#FB923C", "#A78BFA", "#FBBF24", "#F472B6"],
+    "light": ["#E8501F", "#0891B2", "#B04A1C", "#7C3AED", "#B45309", "#BE185D"],
+    "dark": ["#FF6A3D", "#35D0BA", "#5B9DFF", "#F3C453", "#A78BFA", "#FF5D6C"],
 }
 
 
@@ -174,8 +180,11 @@ class StatCard(QFrame):
         self.sub_lab = QLabel(sub)
         self.sub_lab.setObjectName("MetricSub")
         self.sub_lab.setWordWrap(True)
-        lay.addWidget(self.title_lab)
+        # ★ 2026-11-29：顺序改成「数值 → 标签 → 说明」，和概念稿一致。
+        #   原来标签在上，扫一眼先读到"抓到"再读到数，眼睛要多跳一次；
+        #   仪表盘正确的阅读顺序是先看到数字。
         lay.addWidget(self.value_lab)
+        lay.addWidget(self.title_lab)
         lay.addWidget(self.sub_lab)
         lay.addStretch()
         self.apply_theme(mode)
@@ -599,8 +608,8 @@ class ActionCard(QFrame):
             lay.setSpacing(14)
 
         self.icon_lab = QLabel()
-        self.icon_lab.setFixedSize(38 if self._vertical else 40,
-                                   38 if self._vertical else 40)
+        self.icon_lab.setFixedSize(44 if self._vertical else 40,
+                                   44 if self._vertical else 40)
         self.icon_lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if icon is not None:
             # icon 传 QIcon = 图标；传字符串 = 用文字当图标（流程步骤的序号这么用）
@@ -609,8 +618,8 @@ class ActionCard(QFrame):
                 self.icon_lab.setFont(ui_font(17, QFont.Weight.Bold))
             else:
                 self.icon_lab.setPixmap(
-                    icon.pixmap(24 if self._vertical else 28,
-                                24 if self._vertical else 28))
+                    icon.pixmap(26 if self._vertical else 28,
+                                26 if self._vertical else 28))
         else:
             self.icon_lab.setVisible(False)
 
@@ -627,6 +636,10 @@ class ActionCard(QFrame):
 
         if self._vertical:
             lay.addWidget(self.icon_lab, 0, Qt.AlignmentFlag.AlignLeft)
+            # ★ 2026-12-04：图标贴顶、标题与说明落到底 —— 说明收成一行短句后，
+            #   再把四行内容一起顶在上方会留出一大块空卡腹。上下两端对齐后，
+            #   四张卡的空隙均匀，和右侧「运营流程」的留白也对得上。
+            lay.addStretch(1)
             head = QHBoxLayout()
             head.setSpacing(8)
             head.addWidget(self.title_lab)
@@ -634,7 +647,6 @@ class ActionCard(QFrame):
             head.addStretch()
             lay.addLayout(head)
             lay.addWidget(self.desc_lab)
-            lay.addStretch()
         else:
             lay.addWidget(self.icon_lab)
             txt = QVBoxLayout()
@@ -657,7 +669,7 @@ class ActionCard(QFrame):
     def set_icon(self, icon):
         """换图标（主题切换时图标颜色要跟着变，pixmap 不会自动变色）。"""
         if icon is not None:
-            s = 24 if self._vertical else 28
+            s = 26 if self._vertical else 28
             self.icon_lab.setPixmap(icon.pixmap(s, s))
 
     def mousePressEvent(self, e):                            # noqa: N802
@@ -757,6 +769,7 @@ class _StepCell(QFrame):
         self._mode = mode
         self._hover_s = SmoothValue(self, duration=140,
                                     on_change=lambda _v: self.update())
+        self.setObjectName("StepCell")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(66)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -795,10 +808,13 @@ class _StepCell(QFrame):
         q = QPainter(self)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        # 整格底：静止=面板色（无痕），悬停=提亮一档
-        q.setPen(Qt.PenStyle.NoPen)
-        q.setBrush(QColor(mix(p["card"], p["card_hover"], t)))
-        q.drawRoundedRect(rect, 10, 10)
+        # 整格底：静止完全透明（卡身已经是同一个面），悬停才提亮一档。
+        # ★ 2026-12-04：原来静止也铺一层不透明的 card 色，五格并排时圆角
+        #   把卡身的渐变切出五块「小瓷砖」，和上面四张功能卡重复成两排卡片。
+        if t > 0.004:
+            q.setPen(Qt.PenStyle.NoPen)
+            q.setBrush(QColor(mix(p["card"], p["card_hover"], t)))
+            q.drawRoundedRect(rect, 10, 10)
         # 序号圆点
         #
         # ★ 2026-10-27：从"灰圈灰字"改成「淡柠檬实心 + 墨字」。
@@ -848,6 +864,7 @@ class StepFlow(QWidget):
         """steps: [(序号文案, 标题, 说明, 点击回调)]"""
         super().__init__(parent)
         self._mode = mode
+        self.setObjectName("StepFlow")
         self._cards: list[_StepCell] = []
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1028,18 +1045,23 @@ class BigNumber(QFrame):
 
     def __init__(self, title: str, value: str = "—", unit: str = "",
                  sub: str = "", mode: str = "light",
-                 spark=None, size: int = 32, parent=None):
+                 spark=None, size: int = 32, parent=None,
+                 boxed: bool = False):
         super().__init__(parent)
         self._mode = mode
         self._tone = "normal"
         self._size = size
+        # ★ 2026-11-30：boxed=True 时这一格自己就是一张卡（设计稿的 4 张
+        #   独立 KPI 卡），而不是「一张大卡里的第 N 格」。
+        self._boxed = bool(boxed)
         self.setObjectName("BigNumber")
         self.setSizePolicy(QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Preferred)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(1)
+        lay.setContentsMargins(15, 14, 15, 14) if self._boxed else \
+            lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
 
         self.title_lab = QLabel(title)
         self.title_lab.setObjectName("MetricTitle")
@@ -1063,6 +1085,8 @@ class BigNumber(QFrame):
         self.sub_lab.setWordWrap(True)
         self.sub_lab.setVisible(bool(sub))
 
+        # ★ 2026-11-30：标签在上、数值在下（设计稿的 KPI 卡写法：
+        #   「素材总数」小字 → 0 个 → 底部一行说明）。
         lay.addWidget(self.title_lab)
         lay.addLayout(num_row)
         lay.addWidget(self.sub_lab)
@@ -1070,6 +1094,10 @@ class BigNumber(QFrame):
         self.spark = None
         if spark is not None:
             self.spark = SparkLine(spark, mode, height=30, parent=self)
+            # ★ 2026-12-02：空历史不占位。构造时 spark=[] 也会 new 出一个
+            #   30px 的控件，同一行里的每个格子都被撑高 —— 首页状态条因此
+            #   空出半屏。跟 set_value 的约定保持一致：没数据就收起。
+            self.spark.setVisible(bool(spark))
             lay.addSpacing(2)
             lay.addWidget(self.spark)
 
@@ -1077,6 +1105,29 @@ class BigNumber(QFrame):
         self.apply_theme(mode)
 
     # ---- 数据 ----------------------------------------------------------
+    def paintEvent(self, _e):                                # noqa: N802
+        """boxed 模式自己画一张 14px 圆角卡（设计稿的 KPI 卡）。"""
+        if not self._boxed:
+            super().paintEvent(_e)
+            return
+        p = palette(self._mode)
+        q = QPainter(self)
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 14, 14)
+        q.setPen(Qt.PenStyle.NoPen)
+        # ★ 2026-12-01：设计稿 .kpi 是 180° 的极轻渐变（#151821 → #111319）。
+        #   原来用纯色 #121419 —— 跟外层卡片同一个面，四张 KPI 看起来像
+        #   "卡片里挖了四个洞"。抬到 #151821 起手，才是一块独立的数据卡。
+        grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        grad.setColorAt(0.0, QColor(p["kpi_top"]))
+        grad.setColorAt(1.0, QColor(p["kpi_bottom"]))
+        q.fillPath(path, QBrush(grad))
+        q.setPen(QPen(QColor(p["border"]), 1))
+        q.drawPath(path)
+        q.end()
+
     def set_value(self, value, unit: str | None = None,
                   sub: str | None = None, tone: str | None = None,
                   spark=None):
@@ -1131,13 +1182,17 @@ class BigNumber(QFrame):
         # ★ 非数字也要降级（2026-10-27）：授权状态这类格子装的是"已激活"、
         #   "不限量"，32px 的五个汉字会把整条状态条撑得头重脚轻。
         #   规则很简单：**只有数字才配 32px**，文本一律 20px。
-        numeric = bool(re.fullmatch(r"-?\d+(?:\.\d+)?", raw))
+        # ★ 2026-12-03：「∞」也要按数字字号走。它不是数字，但视觉重量
+        #   跟数字一样，如果掉进 20px 文本档，客户看到的是一枚很小的符号，
+        #   跟旁边的「已激活 / 已登录」不在一个层级。
+        special = raw in ("∞", "♾", "♾️")
+        numeric = bool(re.fullmatch(r"-?\d+(?:\.\d+)?", raw)) or special
         size = 24 if placeholder else (self._size if numeric else 20)
         color = p["sub"] if placeholder else tone_color
         weight = QFont.Weight.Normal if placeholder else QFont.Weight.DemiBold
         self.setStyleSheet("#BigNumber{background:transparent;border:none;}")
         self.title_lab.setStyleSheet(
-            f"color:{p['title']};font-size:12px;background:transparent;")
+            f"color:{p['title']};font-size:11.5px;background:transparent;")
         self.value_lab.setFont(_num_font(size, weight))
         # ★ 字号必须走 QSS 的 px 而不是 QFont 的第二个参数：QFont(fam, 32)
         #   里的 32 是**磅**，在 96dpi 下等于 42px —— 想给 32px 写成 32pt
@@ -1145,7 +1200,7 @@ class BigNumber(QFrame):
         self.value_lab.setStyleSheet(
             f"color:{color};font-size:{size}px;"
             f"font-weight:{'400' if (placeholder or not numeric) else '600'};"
-            f"letter-spacing:-1px;background:transparent;")
+            f"letter-spacing:{0 if special else -1}px;background:transparent;")
         # ★ 数字格必须定高 + 底部对齐（2026-10-27 截图发现）
         #   一排三格里，一格是 32px 数字、另两格是 20px 文本。不定高的话
         #   数字格会把下面的副说明往下顶 16px，三行副说明错位 —— 整体看着
@@ -1160,7 +1215,7 @@ class BigNumber(QFrame):
         self.unit_lab.setStyleSheet(
             f"color:{p['sub']};font-size:12px;background:transparent;")
         self.sub_lab.setStyleSheet(
-            f"color:{p['sub']};font-size:12px;background:transparent;")
+            f"color:{p['sub']};font-size:11.5px;background:transparent;")
         if self.spark is not None:
             self.spark.apply_theme(mode)
 
@@ -1225,7 +1280,7 @@ class GlowPanel(QFrame):
     ★ 只给一块面板用（首页的状态条）。满地微光等于没有微光。
     """
 
-    RADIUS = 20
+    RADIUS = 12
 
     def __init__(self, mode: str = "light", parent=None):
         super().__init__(parent)
@@ -1247,10 +1302,12 @@ class GlowPanel(QFrame):
         # 让亮区只覆盖右上角那一块（正中间发亮就会变成"脏"）
         q.save()
         q.setClipPath(path)
-        glow = QRadialGradient(QPointF(rect.right() - 60, rect.top() - 20),
-                               max(160.0, rect.width() * 0.62))
+        # ★ 2026-12-04：半径从 0.62 收到 0.34。原来亮区从左半边一直铺到中间，
+        #   浅色下看着像面板上晕开一块脏印；收小后只在右上角留一点光。
+        glow = QRadialGradient(QPointF(rect.right() - 46, rect.top() - 34),
+                               max(150.0, rect.width() * 0.34))
         acid = QColor(p["acid"])
-        acid.setAlpha(20 if self._mode != "dark" else 30)
+        acid.setAlpha(14 if self._mode != "dark" else 26)
         glow.setColorAt(0.0, acid)
         glow.setColorAt(0.55, QColor(acid.red(), acid.green(), acid.blue(), 0))
         glow.setColorAt(1.0, QColor(acid.red(), acid.green(), acid.blue(), 0))

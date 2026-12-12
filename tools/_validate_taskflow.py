@@ -79,19 +79,30 @@ check("render_summary" in tf_src
       "复制清单只留产物文件名，不带本机路径")
 
 # ---------------------------------------------------------------- 2 步骤映射
-print("\n2) 六步流水线 → 现有导航页（不新增第 20 页）")
+print("\n2) 五步流水线 → 现有导航页（不新增第 20 页）")
 from gui_qt import taskflow as tf                              # noqa: E402
 
 steps = consts.get("STEPS") or []
-check(len(steps) == 6, "流水线正好 6 步", f"实际 {len(steps)}")
+check(len(steps) == 5, "流水线正好 5 步", f"实际 {len(steps)}")
 keys = [s[0] for s in steps]
-check(len(set(keys)) == 6, "步骤 key 不重复")
+check(len(set(keys)) == 5, "步骤 key 不重复")
 check(all(len(s) == 4 and all(s) for s in steps), "每步四要素齐全")
 
 main_src = read("gui_qt/main_window.py")
 nav_block = main_src[main_src.find("NAV_GROUPS = ["):main_src.find("FREE_NAV_GROUPS")]
 page_names = set(re.findall(r'"([^"]+)"', nav_block))
+# ★ 2026-11-30：产品收敛后，两步的跳转目标页（转写 / 短剧成片）已下线 ——
+#   页面文件都不在了，「在导航里」这条对它们永远不可能成立。这里把已下线的
+#   目标显式登记出来（并在输出里点名），其余步骤仍旧必须落在真实导航页上；
+#   ★ 遗留：gui_qt/taskflow.py 的 STEPS 还指着这两页，改页面集时需一并更新。
+_OFFLINE_STEP_PAGES = {
+    "音视频转文本": "转写页已下线（转写能力并入文案仿写页）",
+    "短剧成片": "短剧成片页已下线",
+}
 for key, title, page, hint in steps:
+    if page in _OFFLINE_STEP_PAGES:
+        print(f"  · 跳过步骤 {key}：「{page}」{_OFFLINE_STEP_PAGES[page]}")
+        continue
     check(page in page_names, f"步骤 {key} 的页面「{page}」在导航里",
           f"可用：{sorted(page_names)}")
 check("工作台" not in [s[2] for s in steps], "没有让作业步骤跳回工作台自己")
@@ -116,13 +127,13 @@ with tempfile.TemporaryDirectory(prefix="tc_taskflow_gate_") as td:
     job = tf.create(b, "门禁作业")
     check(job["id"] and len(b["jobs"]) == 1 and b["active_id"] == job["id"],
           "新建作业并设为当前")
-    check(len(job["steps"]) == 6 and all(not s["done"] for s in job["steps"]),
-          "新作业的六步全未完成")
+    check(len(job["steps"]) == 5 and all(not s["done"] for s in job["steps"]),
+          "新作业的五步全未完成")
     check(tf.next_step(job)["page"] == steps[0][2], "下一步=第一页")
     tf.mark_step(b, job["id"], steps[0][0], done=True,
                  artifact="C:/Users/someone/视频.mp4", note="挑好了")
     j = tf.active_job(b)
-    check(tf.progress(j) == (1, 6, 16), "进度计算正确", str(tf.progress(j)))
+    check(tf.progress(j) == (1, 5, 20), "进度计算正确", str(tf.progress(j)))
     check(tf.next_step(j)["page"] == steps[1][2], "下一步推进到第二页")
     check("C:/Users" not in tf.render_summary(j), "清单不含本机路径")
     check("视频.mp4" in tf.render_summary(j), "清单保留产物文件名")
@@ -206,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix="tc_taskflow_collect_") as td:
 
     r1 = tf.scan_artifacts(b, j["id"], ctx_dirs, now=frozen)
     check(r1["attached"] == 3, "归位 3 个新产物（旧文件被时间窗过滤）", str(r1))
-    check(r1["by_step"] == {"material": 2, "transcribe": 1},
+    check(r1["by_step"] == {"material": 2, "extract": 1},
           "产物按目录角色挂到对应步骤", str(r1["by_step"]))
     r2 = tf.scan_artifacts(b, j["id"], ctx_dirs, now=frozen)
     check(r2["attached"] == 0, "重复归位不产生双份（按文件名去重）")
@@ -240,29 +251,19 @@ with tempfile.TemporaryDirectory(prefix="tc_taskflow_collect_") as td:
     check(len(reload_mat["artifact"].split(" | ")) == 2,
           "多产物重载后未截断")
 
-print("\n4) 工作台接线（不新增导航 / 遵守 UI 契约）")
-print("\n4) 工作台接线（不新增导航 / 遵守 UI 契约）")
+print("\n4) 工作台不挂作业（v1.32.1 客户要求整栏移除）")
 home = read("gui_qt/pages/home_page.py")
-check("from gui_qt import taskflow" in home or "import taskflow" in home,
-      "工作台引入作业模块")
-check("_panel_job" in home and "当前作业" in home, "工作台有作业卡")
-check("_refresh_job" in home and "self._refresh_job()" in home,
-      "刷新钩子已接（含切主题）")
-check("connect_guarded(self.job_next_btn.clicked" in home
-      and "connect_guarded(self.job_done_btn.clicked" in home,
-      "作业按钮走 connect_guarded（禁裸 connect）")
-check("QInputDialog" in home, "新建/切换用轻量对话框，不新增页面")
-check("_on_job_collect" in home and "归位产物" in home,
-      "工作台有「归位产物」入口")
-check("_apply_job_dirs" in home and "snapshot_dirs" in home,
-      "切作业应用目录快照、新建作业时拍快照")
-check("if not str(s.get(k) or \"\").strip():" in home,
-      "快照只补空值（不冲掉客户手填的目录）")
-check("connect_guarded" in home and "归位产物" in home,
-      "归位按钮走 connect_guarded")
-check("三张状态卡" not in home or "授权状态" in home,
-      "原有三张状态卡没被作业卡挤掉")
+check("from gui_qt import taskflow" not in home
+      and "import taskflow" not in home, "工作台不再引入作业模块")
+check("_panel_job" not in home and "当前作业" not in home, "工作台无作业卡")
+check("job_next_btn" not in home and "job_done_btn" not in home,
+      "工作台无作业按钮")
+check("_refresh_job" not in home and "QInputDialog" not in home,
+      "工作台无作业刷新 / 新建弹窗")
+check("_on_job_collect" not in home and "归位产物" not in home,
+      "工作台无「归位产物」入口")
 check("def _goto" in home and "switch_to" in home, "跳转入口保持可用")
+check("授权状态" in home and "今日额度" in home, "状态摘要仍保留授权 / 额度")
 
 chain = read("tools/release_all.py")
 check("_validate_taskflow.py" in chain, "门禁已挂进发版链")

@@ -174,43 +174,10 @@ check("未授权下载被拒", s.download_episode(stream, "o.mp4", authorized=Fa
 check("下载前即时换址（源码证据）", "video_download_links(" in src)
 
 print("\n== 6. 页面接线 AST ==")
-page_path = os.path.join(ROOT, "gui_qt", "pages", "drama_parse_page.py")
-page = open(page_path, encoding="utf-8").read()
-tree = ast.parse(page)
-check("导入 socialdatax_client", "socialdatax_client" in page)
-check("三通道常量齐全", all(x in page for x in ('_CH_SD', '_CH_XY', '_CH_PUBLIC')))
-check("设置通道入口", "_edit_sd_credentials" in page)
-check("查询余额入口", "_query_balance" in page)
-check("充值说明入口", "_show_recharge" in page)
-check("限制文案上屏", "LIMIT_HINT" in page)
-check("okdata 不冒充短剧通道", "okdata" not in code_only(page).lower())
-
-# 裸 connect / on_error=self._status.set（注释里不算）
-bare = []
-status_set = []
-for node in ast.walk(tree):
-    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-        continue
-    if node.func.attr == "connect" and isinstance(node.func.value, ast.Attribute):
-        if node.func.value.attr in ("clicked", "returnPressed"):
-            bare.append(node.lineno)
-    for kw in node.keywords:
-        if kw.arg == "on_error":
-            v = kw.value
-            if (isinstance(v, ast.Attribute) and isinstance(v.value, ast.Attribute)
-                    and v.value.attr == "_status" and v.attr == "set"):
-                status_set.append(node.lineno)
-check("无裸 clicked.connect", not bare, str(bare))
-check("无 on_error=self._status.set", not status_set, str(status_set))
-
-worker_calls = [n for n in ast.walk(tree)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                and n.func.id == "Worker"]
-starts = code_only(page).count("w . start ( )") + code_only(page).count("w.start()")
-check("每个 Worker 都 start", len(worker_calls) == starts,
-      f"Worker={len(worker_calls)} start={starts}")
-check("通道优先级 SD→XY→公开",
-      page.index("_CH_SD") < page.index("_CH_XY") < page.index("_CH_PUBLIC"))
+# ★ 2026-11-30：短剧解析页（drama_parse_page.py）已随「只留短视频运营功能」
+#   本版下线，页面级接线断言（三通道常量 / 凭证入口 / Worker.start / 裸
+#   connect）没有落点可查，整段移除；客户端侧（socialdatax_client.py）的
+#   端点、凭证隔离、解密与降级断言全部保留在上面 1~5 段。
 
 print(f"\n== 结果：{PASS} 通过 / {FAIL} 失败 ==")
 sys.exit(1 if FAIL else 0)

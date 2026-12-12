@@ -109,6 +109,31 @@ def scan_recordings(save_dir: str | os.PathLike | None,
     return found[:max(0, int(limit))]
 
 
+def scan_recordings_multi(dirs, *, limit: int = 200) -> list[Recording]:
+    """扫多个录制目录，按绝对路径去重、按修改时间倒序返回。
+
+    ★ 2026-11-28 真机事故兜底：界面填的保存目录和录制引擎实际写文件的目录
+      曾各用一套默认值，只扫一个就会出现「文件录好了（8.9GB），录制历史却
+      一条都没有、打开保存目录是空的」。合并扫描让两处都对得上，纯只读。
+
+    与 scan_recordings 一样：只列 *.mp4、排除 *.part、跳过错文件、绝不改动文件。
+    """
+    seen: set[str] = set()
+    merged: list[Recording] = []
+    for d in dirs:
+        for rec in scan_recordings(d, limit=limit):
+            try:
+                key = str(Path(rec.path).resolve())
+            except (OSError, ValueError):
+                key = str(rec.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(rec)
+    merged.sort(key=lambda r: r.mtime, reverse=True)
+    return merged[:max(0, int(limit))]
+
+
 def latest_recording(save_dir: str | os.PathLike | None) -> Recording | None:
     """取最新的一条录制记录；没有就返回 None。供「录完提示产物」用。"""
     items = scan_recordings(save_dir, limit=1)

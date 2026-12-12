@@ -191,16 +191,11 @@ class StatusLine(QLabel):
 # --------------------------------------------------------------------------
 
 def connection_diagnosis() -> tuple[str, str]:
-    """返回 (标题, 详细说明)，说清**到底为什么连不上**，而不是笼统让人去激活。
+    """返回 (标题, 详细说明)，说清采集客户端为什么没建起来。
 
-    ★ 这个函数是踩坑补的（2026-10-12 客户投诉）：
-    客户明明已经激活了授权码，弹窗却写着「请到设置粘贴授权码并点立即激活」。
-    他反复激活都没用，因为**真正的原因是授权码里没带采集凭证**（发码时
-    「接口 Token」字段留空 —— 批量出码那条路径更是永远留空）。
-    把「没激活」和「激活了但码里没凭证」混成一句话，客户就彻底无路可走。
-
-    所以这里按状态分开说，并且一律带上机器码与联系方式 —— 客户要解决这类
-    问题只能找服务方换码，必须让他一步就能把该给的信息给全。
+    ★ 2026-12-04：授权 / 激活体系下线 —— 采集凭证随软件内置下发，
+      这里不再按「试用 / 过期 / 未激活」分支给话术（那些状态已经不存在），
+      只剩两种真实原因：安装包没带凭证、或本机网络没把客户端建起来。
     """
     try:
         from justoneapi_collector import branding, licensing
@@ -214,79 +209,22 @@ def connection_diagnosis() -> tuple[str, str]:
     except Exception:                                        # noqa: BLE001
         st = {}
 
-    mid = str(st.get("machine_id") or "") or "（设置页可复制）"
-    tail = ""
-    if contact:
-        tail += f"\n联系方式：{contact}"
-    tail += f"\n本机机器码：{mid}"
+    tail = f"\n联系方式：{contact}" if contact else ""
 
-    # ★ 2026-11-23：默认 okdata 通道下，采集凭证是用户在「设置 → 数据服务」
-    #   自己填的 okd_ Key，授权码里的 token 只服务原 JustOneAPI 通道。
-    #   这时再让人「找服务方重发带接口凭证的授权码」是彻底误导——
-    #   客户的授权码没问题，缺的是自己那把 okdata Key。
-    try:
-        _cfg = AppContext._load_settings()
-        _provider = str(_cfg.get("api_provider", "okdata") or "okdata").strip().lower()
-        _has_okd = bool(str(_cfg.get("okdata_key") or "").strip())
-    except Exception:                                        # noqa: BLE001
-        _provider, _has_okd = "justoneapi", False
-    if _provider != "justoneapi":
-        if _has_okd:
-            return (
-                "okdata 接口连接失败",
-                "你已经在「设置 → 数据服务」填了 okdata Key，但采集接口仍连不上。\n"
-                "请确认 Key 有效、余额充足、网络能访问 okdata.online；"
-                "必要时重新复制 Key 再保存一次。\n\n"
-                "视频下载、直播录制和免费解析不受影响。\n"
-                + tail)
+    if not str(st.get("embedded_token") or "").strip():
         return (
-            "请先填写 okdata Key",
-            "当前数据通道是 okdata（默认），采集功能需要你自己的接口 Key，"
-            "和授权码是两回事 —— 你的授权码本身没有问题。\n\n"
-            "① 打开 okdata.online/zh/console，邮箱注册拿到 okd_ 开头的 Key；\n"
-            "② 回到软件「设置 → 数据服务」，粘进「okdata Key」并保存；\n"
-            "③ 再回来操作即可。\n\n"
-            "视频下载、直播录制、视频号/抖音免费解析都不需要这个 Key。\n"
-            + tail)
-
-    if st.get("licensed"):
-        return (
-            "授权码里缺少采集凭证",
-            "你的授权码【已经激活成功】了，但它里面没有包含采集服务的接口凭证，"
-            "所以仍然连不上。\n\n"
-            "问题不在你，也不用重复激活 —— 只能由服务方重新签发一张"
-            "「带接口凭证」的授权码来换掉这张。\n"
-            "请把下面的机器码发给服务方，并说明「授权码里没有采集凭证」。"
-            + tail)
-    if st.get("state") == "trial":
-        return (
-            "试用期不含采集服务",
-            "当前处于试用期。试用可以浏览界面和各功能，但采集服务需要在激活"
-            "授权码之后才会接入。\n\n"
-            "需要授权码的话，把下面的机器码发给服务方即可。"
-            + tail)
-    if st.get("state") == "free":
-        # ★ 免费版（v1.14.0）：试用期结束后不再锁死，但采集类功能仍需激活。
-        #   这里必须分开说 —— 把「免费版不含采集」和「你没激活」混成一句，
-        #   客户会以为软件坏了（2026-10-12 那次投诉就是这么来的）。
-        return (
-            "免费版不含采集服务",
-            "当前是免费版：「视频下载」和「直播录制」可以一直用，不收费。\n"
-            "但评论截流、文案仿写这类需要调用接口的功能，"
-            "要激活授权码之后才会接入。\n\n"
-            "需要授权码的话，把下面的机器码发给服务方即可。"
-            + tail)
-    if st.get("state") == "expired":
-        return (
-            "授权已过期",
-            f"{st.get('label') or '授权已到期'}。\n\n续费后重新激活即可继续使用；"
-            "在此之前「视频下载」和「直播录制」仍可免费使用。"
-            + tail)
+            "采集凭证缺失",
+            "这份安装包没有带上采集凭证，采集类功能接不进来。\n\n"
+            "请重新下载并安装最新版本；重新安装后仍是这个提示的话，"
+            "把这条消息发给服务方。" + tail)
+    # 凭证在却仍走到这里 = client 没构造起来（网络 / 证书 / 代理）。
     return (
-        "尚未激活授权码",
-        "当前还没有激活授权码，采集服务未接入。\n\n"
-        "请到「设置 → 授权与激活」粘贴服务方发给你的授权码，点「立即激活」，"
-        "成功后再回来操作。" + tail)
+        "采集服务未连接",
+        "采集凭证已随软件下发，但本机没能把采集客户端建起来。\n\n"
+        "① 确认这台电脑能正常上网（公司网络 / 代理最容易拦）；\n"
+        "② 关掉 VPN / 代理软件后再试一次；\n"
+        "③ 还不行就重启软件，把这条消息发给服务方。"
+        + tail)
 
 
 # --------------------------------------------------------------------------
@@ -333,12 +271,6 @@ def _feature_ok(name: str, default: bool = True) -> bool:
 # 配置默认值（与旧版 gui.py 的 defaults 对齐；仅保留新版实际用到的键）
 _SETTINGS_DEFAULTS: dict = {
     "token": "",
-    # ★ 2026-11-23：付费数据通道默认 okdata（按次、价格公开、支持支付宝）。
-    # 视频直链仍走 video.zacao.top 免费解析，直播录制仍是本地 ffmpeg，互不影响。
-    # 原 JustOneAPI 通道保留，设置页可随时切回。
-    "api_provider": "okdata",
-    "okdata_key": "",
-    "okdata_base_url": "https://api.okdata.online",
     "base_url": "https://api.justoneapi.com",
     "timeout": 120,
     "max_retries": 3,
@@ -452,9 +384,9 @@ class AppContext:
 
     # ------------------------------------------------------------ 业务资源
     def connect_real_client(self) -> bool:
-        """构造真实采集 client：按设置选择 okdata（默认）或原 JustOneAPI。
+        """构造真实采集 client（凭证随授权码下发，客户无需自己填写）。
 
-        两家都没有凭证 / 构造失败都安全回退演示模式（client=None），返回 False。
+        没有有效授权 / 码里无凭证时安全回退「演示模式」（client=None），返回 False。
         视频直链解析不经过这里，始终走 video.zacao.top 免费通道。
         供启动时 build_context 与设置页保存/激活后即时调用。
         """
@@ -464,46 +396,6 @@ class AppContext:
             except (TypeError, ValueError):
                 return dv
 
-        provider = str(self.settings.get("api_provider", "okdata") or "okdata").strip().lower()
-
-        # ---------------------------------------------------- okdata（默认）
-        if provider != "justoneapi":
-            try:
-                from justoneapi_collector.okdata_client import OkdataClient
-            except Exception as exc:  # noqa: BLE001
-                print(f"[流量捕手] 未能加载 okdata 通道，维持演示模式：{exc}")
-                return False
-            key = str(self.settings.get("okdata_key") or "").strip()
-            if not key:
-                # 老用户若把 okdata Key 放进授权码里（okd_ 开头），照样认。
-                try:
-                    from justoneapi_collector.licensing import embedded_token
-                    embedded = (embedded_token() or "").strip()
-                    if embedded.startswith("okd_"):
-                        key = embedded
-                except Exception:                        # noqa: BLE001
-                    pass
-            if not key:
-                self.client = None
-                return False
-            try:
-                self.client = OkdataClient(
-                    key=key,
-                    base_url=str(self.settings.get("okdata_base_url")
-                                 or "https://api.okdata.online"),
-                    timeout=_int("timeout", 30),
-                    max_retries=_int("max_retries", 1),
-                )
-                # ★ 不套 JustOneAPI 授权码额度闸门：那是按 JustOneAPI 次数发的，
-                #   okdata 有自己的 Key 预算上限和逐笔账单，套上去会误拦。
-                print("[流量捕手] 已接入 okdata 采集通道")
-                return True
-            except Exception as exc:  # noqa: BLE001
-                print(f"[流量捕手] okdata 通道构造失败，回退演示模式：{exc}")
-                self.client = None
-                return False
-
-        # ---------------------------------------------------- JustOneAPI（原通道）
         try:
             from justoneapi_collector.client import JustOneAPICollector
         except Exception as exc:  # noqa: BLE001
@@ -764,6 +656,10 @@ class Worker(QThread):
     #   payload 由各任务自己定（下载页用 (video, ok)），基类不解释内容。
     #   加信号是纯增量，其他页面不 connect 就完全不受影响。
     item_done = Signal(object)
+    # ★ 2026-12-05：逐条「下载中」进度事件。payload 由任务自己定
+    #   （下载页用 (video, 百分比)），界面据此把那一行的状态列写成
+    #   「下载中 45%」—— 客户不用再盯着一条纹丝不动的「未下载」。
+    item_progress = Signal(object)
 
     def __init__(self, fn, *args, **kwargs):
         super().__init__()
@@ -794,6 +690,10 @@ class Worker(QThread):
     def emit_item(self, payload):
         """上报一条「逐条完成」事件；界面可据此实时累加进度计数。"""
         self.item_done.emit(payload)
+
+    def emit_item_progress(self, payload):
+        """上报一条「逐条进度」事件（下载页用来刷该行的百分比）。"""
+        self.item_progress.emit(payload)
 
     def run(self):
         try:
@@ -845,22 +745,34 @@ def card(parent=None) -> QFrame:
     return c
 
 
-def vertical_card(title: str, parent=None) -> tuple[QFrame, QVBoxLayout]:
-    """带标题的竖向卡片，返回 (frame, layout)。"""
-    c = card(parent)
-    layout = QVBoxLayout(c)
-    # ★ 2026-10-27：卡片圆角 16 → 18（更圆润），上下内边距跟着抬到 18 让文字
-    #   离弧线远一点。**左右留在 16 不动** —— 实测每加 1px，宽表格（9 列那几
-    #   张）就会挤出一根横向滚动条（brand 自检拦的就是这个），而客户最常用的
-    #   那几张表本来就贴着可用宽度的边。左右一动就是全局回归，不值。
+_SEC_COUNTERS: dict = {}
 
-    if title:
-        t = QLabel(title, c)
-        # ★ 走 QSS 语义类，不内联写字号：内联样式优先级高于 QSS，一旦写死
-        #   color:#111827，切到深色主题就是"深底深字"直接看不见（这是真踩过的坑）。
-        t.setObjectName("H2")
-        layout.addWidget(t)
-    return c, layout
+
+def _sec_index(parent) -> QLabel:
+    """小节编号（设计稿 .section-title::before 的 mono 橙框 01/02/…）。
+
+    按「同一个父页面」各自从 01 开始计数 —— 每页看到的都是 01、02，
+    而不是全软件连着排到 17。
+    """
+    key = id(parent)
+    n = _SEC_COUNTERS.get(key, 0) + 1
+    _SEC_COUNTERS[key] = n
+    lab = QLabel(f"{n:02d}")
+    lab.setObjectName("SectionIndex")
+    return lab
+
+
+def vertical_card(title: str, parent=None):
+    """带小节标题的卡片组：返回 (卡片, 卡身布局)。
+
+    ★ 2026-11-30 二次对齐设计稿：原来这里是「卡外浮动编号标题 + 一张无边卡」，
+      概念稿里其实是**一张有卡头的卡**（.card + .card-head：标题 14px、
+      右侧说明、卡头下一条 hairline，卡身 18/16 内边距）。
+      20 个页面全都通过本函数建卡，所以在这里换一次 = 全站换成设计稿卡片，
+      页面代码一行都不用改。
+    """
+    box = CardBox(title, "", parent)
+    return box, box.body()
 
 
 def section_header(text: str, parent=None) -> QLabel:
@@ -870,11 +782,228 @@ def section_header(text: str, parent=None) -> QLabel:
     return t
 
 
-def page_title(text: str, parent=None) -> QLabel:
-    """页面大标题。"""
-    t = QLabel(text, parent)
-    t.setObjectName("H1")
-    return t
+class CardBox(QFrame):
+    """设计稿 .card：卡头（标题 + 右侧说明 + hairline）+ 卡身。
+
+    为什么不再用「卡外编号标题 + 无边卡」：
+      概念稿里每一块内容都是**一张有头的卡** —— 22px 页头下面先一排 KPI，
+      再两列「卡头 + 内容」，眼睛靠卡头切分信息，而不是靠浮动的小标题。
+      编号小标题（01/02）只在设置页那种长表单里当分区用。
+    """
+
+    def __init__(self, title: str = "", hint: str = "", parent=None,
+                 pad=(18, 16, 18, 16), spacing: int = 12):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._head_row = None
+        self._hint = None
+        if title:
+            head = QWidget(self)
+            head.setObjectName("CardHead")
+            hr = QHBoxLayout(head)
+            hr.setContentsMargins(18, 14, 18, 14)
+            hr.setSpacing(10)
+            lab = QLabel(title, head)
+            lab.setObjectName("H2")
+            hr.addWidget(lab)
+            hr.addStretch(1)
+            self._hint = QLabel(hint or "", head)
+            self._hint.setObjectName("Caption")
+            self._hint.setVisible(bool(hint))
+            hr.addWidget(self._hint)
+            outer.addWidget(head)
+            sep = QFrame(self)
+            sep.setObjectName("HSep")
+            sep.setFixedHeight(1)
+            outer.addWidget(sep)
+            self._head_row = hr
+        self._body = QWidget(self)
+        self._body.setObjectName("CardBody")
+        self._lay = QVBoxLayout(self._body)
+        self._lay.setContentsMargins(*pad)
+        self._lay.setSpacing(spacing)
+        # ★ 2026-11-30：卡身不允许被压到比内容更矮。栅格里两张卡同一行时，
+        #   Qt 会把较短的那张卡压到行高以下，按钮行被卡框裁掉半截（实拍如此）。
+        #   把卡身布局的最小尺寸声明出来，行高就会按较高的那张算。
+        self._lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        outer.addWidget(self._body, 1)
+
+    # ---- 卡身 ---------------------------------------------------------
+    def body(self) -> QVBoxLayout:
+        return self._lay
+
+    def add(self, item):
+        if isinstance(item, QLayout):
+            self._lay.addLayout(item)
+        else:
+            self._lay.addWidget(item)
+        return item
+
+    def add_layout(self, layout):
+        return self.add(layout)
+
+    # ---- 卡头 ---------------------------------------------------------
+    def add_head(self, widget):
+        """往卡头右侧追加控件（按调用顺序排在说明文字之前）。"""
+        if self._head_row is None:
+            return widget
+        # 追加在「说明文字」之前，而不是插到第 2 位 —— 后者会把先加的控件
+        # 挤到右边，一排按钮的顺序整个反过来（截图复核时发现）。
+        idx = self._head_row.count() - 1 if self._hint is not None else \
+            self._head_row.count()
+        self._head_row.insertWidget(max(2, idx), widget)
+        return widget
+
+    def set_hint(self, text: str):
+        if self._hint is not None:
+            self._hint.setText(str(text))
+            self._hint.setVisible(bool(text))
+
+
+def notice_label(text: str, level: str = "info", parent=None) -> QLabel:
+    """设计稿 .notice：一条细边提示条（warn / danger / info）。
+
+    用 QLabel 而不是 QFrame + 子布局：提示条就是一行字，QLabel 的
+    wordWrap + QSS 内边距已经够用，少一层容器少一层换主题的风险。
+    """
+    lab = QLabel(text, parent)
+    names = {"warn": "NoticeWarn", "danger": "NoticeDanger",
+             "info": "NoticeInfo"}
+    lab.setObjectName(names.get(level, "NoticeInfo"))
+    lab.setWordWrap(True)
+    return lab
+
+
+def empty_state(title: str, text: str = "", glyph: str = "∅",
+                parent=None, pad: int = 22) -> QWidget:
+    """设计稿 .empty：居中的图标块 + 一句标题 + 一句说明。"""
+    w = QWidget(parent)
+    w.setStyleSheet("background:transparent;")
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, pad, 0, pad)
+    v.setSpacing(4)
+    # 上下各一条 stretch：空态在卡里竖向居中（设计稿 .empty 就是居中块），
+    # 不然卡被拉高时标题与说明会被拉开半屏。
+    v.addStretch(1)
+    g = QLabel(glyph, w)
+    g.setObjectName("EmptyGlyph")
+    g.setFixedSize(46, 46)
+    g.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    v.addWidget(g, 0, Qt.AlignmentFlag.AlignHCenter)
+    v.addSpacing(8)
+    t = QLabel(title, w)
+    t.setObjectName("EmptyTitle")
+    t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    v.addWidget(t)
+    if text:
+        s = QLabel(text, w)
+        s.setObjectName("EmptyBody")
+        s.setWordWrap(True)
+        s.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addWidget(s)
+    v.addStretch(1)
+    return w
+
+
+def menu_link(text: str, parent=None) -> QPushButton:
+    """卡头里的文字链接（设计稿 .ghost-link：「查看全部 →」）。"""
+    b = QPushButton(text, parent)
+    b.setObjectName("GhostLink")
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    return b
+
+
+def form_grid(parent=None, cols: int = 2, hgap: int = 14,
+              vgap: int = 12) -> "object":
+    """两列表单栅格：字段左右并排，行距 12（设计稿 .field 的密度）。"""
+    from PySide6.QtWidgets import QGridLayout
+    g = QGridLayout()
+    g.setContentsMargins(0, 0, 0, 0)
+    g.setHorizontalSpacing(hgap)
+    g.setVerticalSpacing(vgap)
+    for c in range(cols):
+        g.setColumnStretch(c, 1)
+    return g
+
+
+class TwoColumn(QWidget):
+    """两列卡片栅格：宽屏左右并排，窄屏自动叠成单列。
+
+    ★ 为什么必须能叠：设计稿是 1440 宽做的两列，而安装包最小窗口按 1180 算。
+      固定两列时，一页的最小宽度 = 左卡最小宽 + 右卡最小宽，超过视口就是
+      一条横向滚动条（brand 自检实测：转录页超 147px、设置页超 100px）。
+      这里按可用宽度切档：够宽 → 按 (行, 列) 摆；不够 → 全部竖着排。
+    """
+
+    def __init__(self, items, parent=None, spacing: int = 16,
+                 narrow_at: int = 1020):
+        """items: [(widget, row, col, col_span), ...]"""
+        super().__init__(parent)
+        from PySide6.QtWidgets import QGridLayout
+        self._items = list(items)
+        self._spacing = int(spacing)
+        self._narrow_at = int(narrow_at)
+        self._narrow = None
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(self._spacing)
+        self._grid.setVerticalSpacing(self._spacing)
+        self._grid.setColumnStretch(0, 1)
+        self._grid.setColumnStretch(1, 1)
+        self._place(False)
+
+    def _place(self, narrow: bool):
+        # 重新挂进栅格会把控件重新 parent 一次（Qt 副作用：控件被隐藏），
+        # 所以先记下「显式隐藏」的清单，摆完再按原样恢复。
+        # ★ 只记「已经有父级的控件」：刚 new 出来还没挂进布局的控件，
+        #   isHidden() 同样是 True（顶层窗口默认不可见），照着恢复会把
+        #   整张卡藏掉 —— 视频下载页两列卡一片空白就是这么来的。
+        hidden = {w: (w.isHidden() and w.parentWidget() is not None)
+                  for w, _r, _c, _s in self._items}
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for i, (w, r, c, span) in enumerate(self._items):
+            if narrow:
+                self._grid.addWidget(w, i, 0, 1, 2)
+            else:
+                self._grid.addWidget(w, r, c, 1, span)
+        for w, hid in hidden.items():
+            w.setVisible(not hid)
+        self._narrow = narrow
+
+    def resizeEvent(self, e):                                  # noqa: N802
+        super().resizeEvent(e)
+        narrow = self.width() < self._narrow_at
+        if narrow != self._narrow:
+            self._place(narrow)
+
+    def minimumSizeHint(self):                                 # noqa: N802
+        """最小宽度按「单列」算，否则横排的最小宽会把页面撑出横向滚动条，
+        而滚动条一出现、宽度就停在最小宽 → 永远切不到单列（死锁）。
+        """
+        from PySide6.QtCore import QSize
+        w = 0
+        for wdg, _r, _c, _s in self._items:
+            # 用 isHidden 而不是 isVisible：页面还没 show 时所有子控件
+            # isVisible() 都是 False，会把最小宽度算成 0（等于不设防）。
+            if not wdg.isHidden():
+                w = max(w, wdg.minimumSizeHint().width())
+        return QSize(w, super().minimumSizeHint().height())
+
+
+def page_title(text: str, parent=None):
+    """页面 hero（大标题 + 一句话说明，v3）。
+
+    ★ 2026-11-29：返回的不再是单个 QLabel，而是「H1 + 11.5px 灰说明」的
+      一个小部件 —— 概念稿每一页顶部都是这两行，原来只有孤零零一个标题。
+      说明文案按标题去 shell.page.PAGE_SUBTITLE 里取，页面代码一行不用改；
+      标题仍是 objectName="H1" 的 QLabel，主题 QSS / 字距 / 门禁照旧认它。
+    """
+    from gui_qt.shell.page import PageHeader, page_subtitle
+    return PageHeader(text, page_subtitle(text), parent)
 
 
 def log_panel(parent=None) -> QPlainTextEdit:

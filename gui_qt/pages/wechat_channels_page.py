@@ -5,7 +5,8 @@
 可复制、可在浏览器打开、可批量下载成无水印 mp4。
 
 ★ 边界铁律（与 media_parser.py 顶部注释一致，不许改）
-  · 只走免费解析服务 video.zacao.top（作者自己的 key，不从客户身上扣）；
+  · 解析优先走本机 media-parser 引擎（开源项目 ucmao/media-parser 的实现），
+    未启用时回退到免费解析服务 video.zacao.top；两条都不从客户身上扣额度；
   · 不调 JustOneAPI、不接付费闸门（require_feature）——它是软件自带能力；
   · 界面上不许出现「额度 / 次数 / 欠费」这类字眼跟这条链路挂钩；
   · 互动数据（点赞/评论/转发）本页不展示 —— 那要走付费接口，当前链路拿不到，
@@ -24,8 +25,8 @@ from PySide6.QtWidgets import (
 )
 
 from ._base import (
-    StatusLine, Worker, connect_guarded, guide_banner, page_title,
-    vertical_card,
+    CardBox, CollapseBox, StatusLine, Worker, connect_guarded, guide_banner,
+    notice_label, page_title,
 )
 from gui_qt.widgets.progress import FlowProgressBar
 from justoneapi_collector import media_parser
@@ -37,11 +38,29 @@ _COLS = ["作者", "标题", "视频ID", "平台", "封面", "直链"]
 _COL_AUTHOR, _COL_TITLE, _COL_ID, _COL_PLAT, _COL_COVER, _COL_URL = range(6)
 
 
+def _parse_one(link: str):
+    """解析一条链接：优先本机 media-parser 引擎（与上游项目同一套协议），
+    未启用或失败时回退到软件自带的免费解析服务。
+
+    ★ 本机引擎只是一个可选加速通道：is_enabled() 为假就完全跳过，
+      绝不去连一个没启动的本地端口（那会让客户白等超时）。
+    """
+    try:
+        from justoneapi_collector import local_media_parser
+        if local_media_parser.is_enabled():
+            data, _reason = local_media_parser.parse(link)
+            if data:
+                return data, ""
+    except Exception:                                      # noqa: BLE001
+        pass
+    return media_parser.parse(link)
+
+
 def _parse_task(worker, links: list[str]):
     """后台串行解析：一条一条来，逐条上报，失败隔离不连累整批。
 
-    media_parser.parse 已保证失败返回 (None, 人话原因)、不抛异常；这里仍
-    逐个 try 包一层，杜绝任何一条畸形链接把整个 Worker 带崩。
+    解析失败返回 (None, 人话原因)、不抛异常；这里仍逐个 try 包一层，
+    杜绝任何一条畸形链接把整个 Worker 带崩。
     """
     total = len(links)
     ok = 0
@@ -50,7 +69,7 @@ def _parse_task(worker, links: list[str]):
                              f"正在解析 {idx}/{total} 条")
         row = {"link": link}
         try:
-            data, reason = media_parser.parse(link)
+            data, reason = _parse_one(link)
         except Exception as exc:                          # noqa: BLE001
             data, reason = None, f"{type(exc).__name__}: {exc}"
         if data:
@@ -129,54 +148,68 @@ class WechatChannelsPage(QWidget):
 
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
-        root.addWidget(page_title("视频号解析", self))
-        root.addWidget(guide_banner("视频号解析", self))
+        # 设计稿留白：22 / 16，卡间距 14
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("视频号解析", self)
+        self._head.add_action(guide_banner("视频号解析", self))
+        root.addWidget(self._head)
 
-        # 卡片一：输入 + 解析
-        card1, cl1 = vertical_card("解析链接", self)
+        # ★ 2026-12-02：按客户要求精简首屏 —— 只留「粘贴框 + 开始解析 + 结果表」。
+        #   保存目录与说明收进默认收起的「高级设置」，不再左右分栏挤成两块。
+        card1 = CardBox("解析链接", "粘贴视频号分享链接")
+        cl1 = card1.body()
         cl1.setSpacing(10)
         self.links_edit = QPlainTextEdit(self)
         self.links_edit.setPlaceholderText(
             "每行一条视频号分享链接，支持「分享文案 + 链接」混排；\n"
             "例如：https://weixin.qq.com/sph/AsFrSACTaL")
-        self.links_edit.setMinimumHeight(84)
-        self.links_edit.setMaximumHeight(130)
+        self.links_edit.setMinimumHeight(110)
         cl1.addWidget(self.links_edit)
 
         row = QHBoxLayout()
-        row.setSpacing(10)
-        self.dir_edit = QLineEdit(self)
-        self.dir_edit.setPlaceholderText("保存目录（下载用）")
-        self.dir_edit.setText(self._default_dir())
-        self.dir_edit.setReadOnly(True)
-        row.addWidget(self.dir_edit, 1)
-        pick = QPushButton("浏览…", self)
-        self._wire_btn(pick, self._pick_dir, "选择目录")
-        row.addWidget(pick)
+        row.setSpacing(8)
         clear = QPushButton("清空", self)
         self._wire_btn(clear, self._clear, "清空")
         row.addWidget(clear)
+        row.addStretch(1)
         parse_btn = QPushButton("开始解析", self)
         parse_btn.setObjectName("Primary")
+        parse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._wire_btn(parse_btn, self._parse, "解析")
         row.addWidget(parse_btn)
         cl1.addLayout(row)
 
-        hint = QLabel(
-            "解析走软件自带的免费链路，不消耗采集额度；作者、标题、封面、直链会列在下方。",
-            self)
-        hint.setObjectName("Caption")
-        hint.setWordWrap(True)
-        cl1.addWidget(hint)
         self.progress = FlowProgressBar(self)
         cl1.addWidget(self.progress)
-        root.addWidget(card1)
 
-        # 卡片二：结果表 + 操作
-        card2, cl2 = vertical_card("解析结果", self)
-        cl2.setSpacing(8)
+        # 高级设置（默认收起）：保存目录 + 免费链路说明
+        advanced = CollapseBox("高级设置")
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        _dir_lab = QLabel("保存到")
+        _dir_lab.setObjectName("Caption")
+        dir_row.addWidget(_dir_lab, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.dir_edit = QLineEdit(self)
+        self.dir_edit.setPlaceholderText("保存目录（下载用）")
+        self.dir_edit.setText(self._default_dir())
+        self.dir_edit.setReadOnly(True)
+        dir_row.addWidget(self.dir_edit, 1)
+        pick = QPushButton("浏览…", self)
+        self._wire_btn(pick, self._pick_dir, "选择目录")
+        dir_row.addWidget(pick)
+        advanced.add(dir_row)
+        advanced.add(notice_label(
+            "解析走软件自带的免费链路，不消耗采集额度；"
+            "作者、标题、封面、直链会列在下方。", "info"))
+        cl1.addWidget(advanced)
+
+        # 卡片二：结果表 + 操作（整宽）
+        card2 = CardBox("解析结果", "作者 · 标题 · 封面 · 直链")
+        cl2 = card2.body()
+        cl2.setSpacing(10)
         self.table = QTableWidget(0, len(_COLS), self)
         self.table.setHorizontalHeaderLabels(_COLS)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -185,31 +218,39 @@ class WechatChannelsPage(QWidget):
         #   深色主题下就变成白底浅字看不清（全工程其它页也都不开）。
         self.table.setAlternatingRowColors(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        hh = self.table.horizontalHeader()
+        # 除「标题」外全按内容宽，「标题」吃剩余，否则 6 列会被撑出横向滚动条。
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(_COL_TITLE, QHeaderView.ResizeMode.Stretch)
+        # ★ 2026-12-02：给结果表一个像样的最小高度。整页改成上下结构后，
+        #   默认窗口里表格会被压到只剩一两行，宁可让页面滚动，也不要吃掉
+        #   这块唯一的主内容（与视频下载页同一口径）。
+        self.table.setMinimumHeight(200)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         connect_guarded(self.table.customContextMenuRequested, self._context_menu,
                         on_error=lambda m: self._say(m, "error"), label="右键菜单")
         connect_guarded(self.table.doubleClicked, self._open_row,
                         on_error=lambda m: self._say(m, "error"), label="打开直链")
-        cl2.addWidget(self.table)
+        cl2.addWidget(self.table, 1)
 
         ops = QHBoxLayout()
-        ops.setSpacing(10)
+        ops.setSpacing(8)
         copy = QPushButton("复制选中直链", self)
         self._wire_btn(copy, self._copy_selected, "复制直链")
         ops.addWidget(copy)
         open_btn = QPushButton("打开选中", self)
         self._wire_btn(open_btn, self._open_selected, "打开链接")
         ops.addWidget(open_btn)
+        ops.addStretch(1)
         dl = QPushButton("下载选中", self)
         dl.setObjectName("Primary")
+        dl.setCursor(Qt.CursorShape.PointingHandCursor)
         self._wire_btn(dl, self._download_selected, "下载")
         ops.addWidget(dl)
-        ops.addStretch(1)
         cl2.addLayout(ops)
-        root.addWidget(card2)
 
-        root.addStretch(1)
+        root.addWidget(card1)
+        root.addWidget(card2, 1)
         root.addWidget(self.status)
 
     # ------------------------------------------------------------------

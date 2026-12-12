@@ -225,6 +225,9 @@ class VideoInfo:
     platform: str = "douyin"
     comment_count: int = 0
     share_count: int = 0
+    # ★ 2026-12-05：作者粉丝数（主页列表的 author.follower_count）。
+    #   用来给本地历史库记快照，两次快照相减就是客户要的「涨粉量」。
+    follower_count: int = 0
 
 
 
@@ -1289,6 +1292,34 @@ class VideoDownloader:
 
 
 
+    @staticmethod
+    def _short_link_sec_uid(text: str, timeout: float = 4.0) -> str:
+        """v.douyin.com 主页短链：服务端 302 的 Location 里就带 sec_uid。
+
+        ★ 2026-12-04：客户批量粘「长按复制…」的短链，界面却报「未能识别出
+          博主主页」。实测（真机）主页分享短链一次 GET 就 302 到
+          iesdouyin.com/share/user/MS4w…，Location 里直接有 sec_uid，
+          根本不用开浏览器、也不用跟着跳到页面里找。
+          失效短链则 302 到 www.douyin.com（没有 MS4w…），这里返回空，
+          继续走原来的浏览器兜底和报错文案。
+        """
+        m = re.search(r"https?://v\.douyin\.com/[A-Za-z0-9_\-]+/?", text or "")
+        if not m:
+            return ""
+        try:
+            with httpx.Client(
+                follow_redirects=False, timeout=timeout,
+                headers={"User-Agent": (
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 "
+                    "Mobile/15E148 Safari/604.1")},
+            ) as c:
+                loc = c.get(m.group(0)).headers.get("location") or ""
+        except Exception:                          # noqa: BLE001
+            return ""
+        mm = re.search(r"MS4wLj[A-Za-z0-9_\-]{20,}", loc)
+        return mm.group(0) if mm else ""
+
     def resolve_sec_uid(self, text: str,
                         allow_network: bool = True) -> tuple[str | None, str]:
         """
@@ -1306,6 +1337,11 @@ class VideoDownloader:
         if not text or not text.strip():
             return None, "输入为空"
         sec = VideoDownloader._extract_sec_uid(text)
+        if sec:
+            return sec, ""
+        # ★ 2026-12-04：短链先在本地解 302（一次请求，几百毫秒）。
+        #   成功就不用启动浏览器；失败才回到下面的原有链路。
+        sec = VideoDownloader._short_link_sec_uid(text)
         if sec:
             return sec, ""
         if not allow_network:
@@ -4376,6 +4412,13 @@ class VideoDownloader:
             share_url=aweme.get("share_url", "") or "",
             image_list=image_list,
             platform="douyin",
+            # ★ 2026-12-05：主页列表以前只带点赞，客户拿不到评论 / 转发。
+            #   aweme.statistics 里本来就有这三项，直接一起带出来给界面显示。
+            comment_count=int(stats.get("comment_count", 0) or 0),
+            share_count=int(stats.get("share_count", 0) or 0),
+            # ★ 2026-12-05：粉丝数以前被丢掉了，而它正是算「涨粉量」的原料。
+            #   主页列表的 author 对象里就带 follower_count，顺手带出来。
+            follower_count=int(author.get("follower_count", 0) or 0),
         )
 
 

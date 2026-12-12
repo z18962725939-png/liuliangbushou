@@ -133,9 +133,10 @@ check("_collapsible_groups() 完整版仍按 NAV_GROUPS / _NAV_PINNED 过滤",
 check("main_window.py 顶部已 import branding（APP_IS_FREE 分支能生效）",
       "from justoneapi_collector import branding" in mw,
       "【修】补回 from justoneapi_collector import branding，否则分支取不到免费版标志。")
-check("启动时仍执行一次 self._collapse_others(None)（完整版行为保留）",
-      "self._collapse_others(None)" in mw,
-      "【修】完整版手风琴的启动收敛不许删；免费版靠空列表自然空转即可。")
+check("启动时不再把侧栏压成一组（设计稿是一整列分组列表）",
+      "self._collapse_others(None)" not in mw,
+      "【修】删掉启动时的 _collapse_others(None)：设计稿左栏要一屏看到所有分组，"
+      "压成一组会显得侧栏空了一半。")
 
 
 print("\n== 3. 完整版手风琴 / Ctrl+K 逻辑不许退化 ==")
@@ -155,9 +156,10 @@ check("_collapse_others() 仍把其余组收起（persist=False）",
 
 en_seg = ast.get_source_segment(mw, funcs["_ensure_group_expanded"]) \
     if "_ensure_group_expanded" in funcs and mw else ""
-check("_ensure_group_expanded() 仍先跑 _collapse_others(keep)",
-      "_collapse_others(" in en_seg,
-      "【修】Ctrl+K 跳页时仍要先压平其它组，否则侧栏看不到选中项。")
+check("_ensure_group_expanded() 只展开目标组、不压平其它组",
+      "_collapse_others(" not in en_seg and "_set_group_collapsed(group, False" in en_seg,
+      "【修】跳页时只保证目标组展开即可；把别的组压平会让客户每跳一次页、"
+      "侧栏就缩水一次（设计稿的左栏是常驻列表）。")
 check("Ctrl+K 接线仍在（install_shortcut + _open_palette）",
       "install_shortcut(" in mw and "_open_palette" in mw,
       "【修】折叠必须配 Ctrl+K，两个是打包交付的，不许拆开。")

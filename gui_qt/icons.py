@@ -26,36 +26,24 @@ def _svg(inner: str) -> str:
 _NAV_INNER = {
     # 工作台：四格仪表盘（总览 / 首页）
     "工作台": '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
-    # 选题挖掘：灯泡
-    "选题挖掘": '<path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 014 10.5c-.8.7-1.2 1.4-1.2 2.5H9.2c0-1.1-.4-1.8-1.2-2.5A6 6 0 0112 3z"/>',
-    # 关键词抓取：放大镜 + 关键词
-    "关键词抓取": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path d="M7.5 10.5h6"/>',
     # 文案仿写：纸笔（拆结构后重写一版）
     "文案仿写": '<path d="M14 3l6 6-9.5 9.5H5v-5.5z"/><path d="M13 4l6 6"/><path d="M5 20h14"/>',
     # 视频下载：显示器 + 播放三角
     "视频下载": '<rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 9l5-3v12l-5-3z"/>',
     # 视频号解析：对话气泡 + 播放三角（微信生态里的短视频）
     "视频号解析": '<path d="M21 11.5a8 8 0 01-8 8 8.7 8.7 0 01-3-.6L4 21l1.3-4.2A8 8 0 1121 11.5z"/><path d="M10 8.5l4 3-4 3z"/>',
-    # 公众号运营：文档 + 阅读数折线（文章与数据一体）
-    "公众号运营": '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h7"/><path d="M9 16h5"/><path d="M3 17l3-3 2 2 4-5"/>',
-    # 小红书笔记：便签 + 文字行（内容提取）
-    "小红书笔记": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
-    # 竞品体检：柱状图
-    "竞品体检": '<path d="M4 20V11"/><path d="M10 20V5"/><path d="M16 20v-7"/><path d="M3 20h18"/>',
+    # 短剧下载：竖屏手机 + 剧集列表 + 播放三角（短剧下载）
+    "短剧下载": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M10.5 15.5l4 2.5-4 2.5z"/>',
+    # 短剧成片：场记板 + 播放三角（剧本到成片）
+    "短剧成片": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 4v5"/><path d="M16 4v5"/><path d="M10 13l5 3-5 3z"/>',
     # 评论区截流：对话气泡 + 里面的小人（挖意向客户）
     "评论区截流": '<path d="M21 12a8 8 0 01-8 8H8l-5 3 1.2-4.2A8 8 0 1121 12z"/><circle cx="10" cy="11" r="1.6"/><path d="M7.2 15.4a3.4 3.4 0 005.6 0"/>',
-    # 复盘监控：上升折线
-    "复盘监控": '<path d="M3 16l5-6 4 3 5-8 4 5"/><path d="M3 20h18"/>',
-    # 数据趋势：折线向上 + 数据点（看涨跌）
-    "数据趋势": '<path d="M4 19V5"/><path d="M4 19h16"/><path d="M7 15.5l3.5-4 3 2.5L20 7"/><circle cx="7" cy="15.5" r="1.4"/><circle cx="20" cy="7" r="1.4"/>',
     # 直播监控：电台波纹
     "直播监控": '<circle cx="12" cy="12" r="2.5"/><path d="M7 7a7 7 0 000 10"/><path d="M17 7a7 7 0 010 10"/><path d="M4 4a11 11 0 000 16"/><path d="M20 4a11 11 0 010 16"/>',
-    # GEO 监测：雷达屏幕 + 中心信号点（品牌在 AI 里的可见度）
-    "GEO 监测": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4"/><path d="M12 12l6-4"/>',
-    # 报告：文档
-    "报告": '<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/><path d="M10 12h6"/><path d="M10 16h6"/>',
-    # 音视频转文本：字幕框
-    "音视频转文本": '<rect x="3" y="6" width="18" height="11" rx="2"/><path d="M7 10h3"/><path d="M14 10h3"/><path d="M7 13.5h10"/>',
+    # 音视频转文本：声波柱（本地转文字）
+    "音视频转文本": '<path d="M4 10v4"/><path d="M8 6v12"/><path d="M12 3v18"/><path d="M16 7v10"/><path d="M20 10v4"/>',
+    # 公众号运营：纸张 + 折角（文章）
+    "公众号运营": '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4"/><path d="M8 11h8"/><path d="M8 15h8"/><path d="M8 19h5"/>',
     # 设置：齿轮（中心圆 + 辐条）
     "设置": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="M4.5 4.5l2 2"/><path d="M17.5 17.5l2 2"/><path d="M4.5 19.5l2-2"/><path d="M17.5 4.5l2 2"/>',
 }
@@ -64,15 +52,6 @@ _LOGO_INNER = (
     '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>'
     '<path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/>'
 )
-
-_SUN_INNER = (
-    '<circle cx="12" cy="12" r="4"/>'
-    '<path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/>'
-    '<path d="M4.9 4.9l1.4 1.4"/><path d="M17.7 17.7l1.4 1.4"/>'
-    '<path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/>'
-)
-
-_MOON_INNER = '<path d="M21 12.8A8 8 0 1111.2 3 6.3 6.3 0 0021 12.8z" fill="currentColor" stroke="none"/>'
 
 # 问号圆圈（「使用教程」导航项 / 引导入口）
 _HELP_INNER = (
@@ -144,19 +123,6 @@ def nav_icon(name: str, color: str, size: int = 18) -> QIcon:
 def logo_icon(color: str, size: int = 22) -> QIcon:
     """品牌靶心图标。"""
     return make_icon(_svg(_LOGO_INNER), color, size)
-
-
-def theme_toggle_icon(to_dark: bool, color: str, size: int = 18) -> QIcon:
-    """主题切换按钮图标：当前浅色(to_dark=True)→显示月亮（去深色）；
-    当前深色(to_dark=False)→显示太阳。"""
-    if to_dark:
-        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
-               'viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-               'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-               + _MOON_INNER + "</svg>")
-    else:
-        svg = _svg(_SUN_INNER)
-    return make_icon(svg, color, size)
 
 
 def help_icon(color: str, size: int = 18) -> QIcon:

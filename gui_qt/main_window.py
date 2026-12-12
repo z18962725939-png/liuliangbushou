@@ -2,43 +2,41 @@
 import traceback
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
                                QLabel, QMainWindow, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from justoneapi_collector import branding
 from gui_qt.guide_dialog import open_guide
 from gui_qt.subwindow import SubWindow
-from gui_qt.icons import (group_caret_icon, help_icon, logo_icon, nav_icon,
-                          theme_toggle_icon)
-from gui_qt.pages._base import AppContext
+from gui_qt.icons import group_caret_icon, help_icon, logo_icon, nav_icon
+from gui_qt.pages._base import AppContext, connect_guarded
 # >>> PAGE-REGISTRY BEGIN page_imports >>>
 from gui_qt.pages.home_page import HomePage
-from gui_qt.pages.topic_page import TopicPage
-from gui_qt.pages.keyword_page import KeywordPage
 from gui_qt.pages.script_page import ScriptPage
 from gui_qt.pages.video_download_page import VideoDownloadPage
 from gui_qt.pages.wechat_channels_page import WechatChannelsPage
-from gui_qt.pages.drama_parse_page import DramaParsePage
+from gui_qt.pages.drama_download_page import DramaDownloadPage
 from gui_qt.pages.drama_page import DramaPage
-from gui_qt.pages.wechat_mp_page import WechatMpPage
-from gui_qt.pages.xhs_notes_page import XhsNotesPage
-from gui_qt.pages.competitor_page import CompetitorPage
 from gui_qt.pages.comment_page import CommentPage
-from gui_qt.pages.watch_page import WatchPage
-from gui_qt.pages.trend_page import TrendPage
 from gui_qt.pages.live_page import LivePage
-from gui_qt.pages.geo_page import GeoPage
-from gui_qt.pages.report_page import ReportPage
 from gui_qt.pages.transcribe_page import TranscribePage
-from gui_qt.pages.wechat_chat_page import WechatChatPage
+from gui_qt.pages.wechat_mp_page import WechatMpPage
 from gui_qt.pages.settings_page import SettingsPage
 # >>> PAGE-REGISTRY END page_imports <<<
-from gui_qt.theme import accent_color, nav_active_icon_color, nav_text_color
+from gui_qt.theme import accent_color, nav_text_color
+from gui_qt.shell.shell import ContextPanel, Rail, TitleBar, build_qss, tokens
 from gui_qt.widgets.command_palette import install_shortcut
 from gui_qt.widgets.empty import attach_empty_hint, refresh_empty_hints
 from gui_qt.widgets.guide import GuideBanner
 from gui_qt.widgets.motion import fade_in, stagger
+# 四标签工作区外壳：业务页（含三个非在册页）由 tab_shell transit import 并构造，
+# 本文件不得直接 import drama_page / drama_parse_page / transcribe_page
+# （_validate_ui_copy 按源码字面量拦「已下线残留页被主窗口重新 import」）。
+from gui_qt.workspace.tab_shell import WorkspaceTabs
+# ★ 预览 A 推倒重做：默认内容区改成自绘效率控制台（旧 WorkspaceTabs 保留给
+#   公共接口回归，不再作为默认壳）。四标签控制台 v1.32.3 起下线，
+#   只保留侧栏导航这一套界面。
 
 # ★ 导航顺序 = 使用频率（2026-10-14 体验重构）
 # 改版前 14 个功能平铺，且默认停在通用的接口调试页，客户打开第一眼看到一堆
@@ -51,35 +49,23 @@ NAV_GROUPS = [
         "工作台",
     ]),
     ("常用", [
-        "选题挖掘",
-        "关键词抓取",
         "文案仿写",
+        # 剧本 → 分镜（纯文本，不用下组件）与剧集 → 成片（需下载剪辑组件）共用这一页；按客户要求的「AI 短剧」落点。
+        "短剧成片",
+        # 本地 whisper.cpp 转写：不吃接口额度，首次使用要装引擎+模型。
+        "音视频转文本",
     ]),
-    ("素材与短剧", [
+    ("素材", [
         "视频下载",
         "视频号解析",
-        # 短剧解析 → 短剧成片是一对上下游入口
-        "短剧解析",
-        # 排在「视频下载」之后：下载拿素材 → 剪辑出成片
-        "短剧成片",
+        # 短剧链接 → 直链 → 本地 mp4；只做下载，不做热榜 / 凭证 / 二创。
+        "短剧下载",
     ]),
-    ("平台内容", [
-        "公众号运营",
-        "小红书笔记",
-    ]),
-    ("分析", [
-        "竞品体检",
+    ("运营", [
         "评论区截流",
-        "复盘监控",
-        # 数据趋势不进使用教程（本地历史查看页，无独立操作）
-        "数据趋势",
-    ]),
-    ("更多工具", [
         "直播监控",
-        "GEO 监测",
-        "报告",
-        "音视频转文本",
-        "微信聊天整理",
+        # 按 okdata 官方接口采集：搜号 / 历史文章 / 正文互动评论 / 搜一搜；文章支持单篇或整批导出 PDF。
+        "公众号运营",
     ]),
     ("设置", [
         "设置",
@@ -119,29 +105,39 @@ if branding.APP_IS_FREE:
 _NAV_PINNED = ("开始", "设置")
 # 默认收起的分组
 _NAV_DEFAULT_COLLAPSED = ("分析", "更多工具")
+# ★ 2026-12-04：这些分组开机永远展开（客户自己收起的也忽略）。
+#   客户的 config.json 里留着「运营: 已收起」的旧状态，于是评论区截流和
+#   直播监控两个入口整组消失，他的原话是「最关键的直播监控录制怎么没有了」。
+#   入口被自己的记忆藏起来，比折叠本身糟得多 —— 关键组每次开机都摊开。
+_NAV_ALWAYS_OPEN = ("运营",)
 _NAV_STATE_KEY = "nav_collapsed"
+
+# ★ v3 图标栏（2026-11-29）：只有 76px 宽，一组两个字；
+#   完整组名走 tooltip。图标栏是「一级入口 = 分组」，二级列表再列组内功能，
+#   所以 20 个页面不必挤进一根竖条。
+_RAIL_LABEL = {
+    "开始": "开始",
+    "常用": "常用",
+    "素材": "素材",
+    "运营": "运营",
+    "设置": "设置",
+    # 免费版分组
+    "下载": "下载",
+    "工具": "工具",
+}
 
 # >>> PAGE-REGISTRY BEGIN page_class >>>
 _PAGE_CLASS = {
     "工作台": HomePage,
-    "选题挖掘": TopicPage,
-    "关键词抓取": KeywordPage,
     "文案仿写": ScriptPage,
     "视频下载": VideoDownloadPage,
     "视频号解析": WechatChannelsPage,
-    "短剧解析": DramaParsePage,
+    "短剧下载": DramaDownloadPage,
     "短剧成片": DramaPage,
-    "公众号运营": WechatMpPage,
-    "小红书笔记": XhsNotesPage,
-    "竞品体检": CompetitorPage,
     "评论区截流": CommentPage,
-    "复盘监控": WatchPage,
-    "数据趋势": TrendPage,
     "直播监控": LivePage,
-    "GEO 监测": GeoPage,
-    "报告": ReportPage,
     "音视频转文本": TranscribePage,
-    "微信聊天整理": WechatChatPage,
+    "公众号运营": WechatMpPage,
     "设置": SettingsPage,
 }
 # >>> PAGE-REGISTRY END page_class <<<
@@ -285,8 +281,8 @@ def _shrink_long_combos(page: QWidget) -> None:
 _TABLE_COL_WIDTHS = {
     # —— 二三个字的短字段：基本是枚举/计数，不需要 100px ——
     "选择": 52, "平台": 62, "接口": 64, "版本": 56, "体裁": 72, "评分": 56,
-    "时长": 62, "字数": 62, "语速": 62, "来源": 62, "状态": 64, "情感": 56,
-    "点赞": 62, "评论": 62, "收藏": 62, "分享": 62, "播放": 62,
+    "时长": 62, "字数": 62, "语速": 62, "来源": 62, "状态": 86, "情感": 56,
+    "点赞": 64, "评论": 64, "收藏": 62, "分享": 62, "播放": 62, "转发": 64,
     "钩子": 120, "违规词": 82, "爆粉比": 72,
     "粉丝数": 76, "作者粉丝": 84, "作品数": 74, "获赞总数": 86, "回复数": 68,
     "发布时间": 94, "评论时间": 94, "最近记录": 94, "观察天数": 82,
@@ -406,55 +402,6 @@ _EMPTY_HINTS = {
          "作者、标题、封面和直链就会逐条列在这里。",
          "填入示例", "_fill_demo"),
     ],
-    "微信聊天整理": [
-        (None, "还没有解析聊天记录",
-         "在微信里多选聊天记录 →「合并转发」→ 保存到电脑得到 .zip，"
-         "在上面选好文件点「开始解析」，消息会逐条列在这里。",
-         "选择 ZIP…", "_pick_files"),
-    ],
-    # 公众号运营：四块工作区各有一张表，按首列表头名认领各自的空态。
-    # 按钮只负责「把人送到该填的地方」，不替用户发起付费请求。
-    "公众号运营": [
-        ("公众号", "还没有搜索公众号",
-         "填公众号名称或关键词，点「搜索公众号」，找到后可直接看它的历史文章。",
-         "填入示例", "_fill_demo"),
-        ("发布时间", "还没有历史文章",
-         "先在「找公众号」里选中一个号，或手动填 gh_ 原始 ID，点「查历史文章」。",
-         "去搜公众号", "_goto_accounts"),
-        ("评论者", "还没有文章评论",
-         "在「文章诊断」里粘贴公众号文章链接，点「仅评论」或「一次全查」。",
-         "去查文章", "_goto_article"),
-        ("类型", "还没有搜到选题",
-         "填行业或产品关键词，点「搜一搜」，可按相关/最新/最热和时间范围筛选。",
-         "填入示例", "_fill_search_demo"),
-    ],
-    # 小红书笔记：五张表按首列表头认领空态；按钮只送到输入处，不发起付费请求。
-    "小红书笔记": [
-        ("发布时间", "还没有搜到笔记",
-         "填行业或产品关键词，点「搜索笔记」，选中一篇可接着读全文。",
-         "填入示例", "_fill_search_demo"),
-        ("发布", "还没有博主笔记",
-         "填博主 24 位 ID，点「查博主笔记」列出TA发布的笔记。",
-         "去查博主", "_goto_user"),
-        ("评论者", "还没有笔记评论",
-         "在「笔记正文」里填笔记 ID，点「仅评论」或「正文 + 评论」。",
-         "去读正文", "_goto_content"),
-        ("标题", "还没有话题笔记",
-         "在「选题辅助」填话题页 ID，点「查话题笔记」。",
-         "去选题辅助", "_fill_topic_demo"),
-        ("名次", "还没有联想词",
-         "在「选题辅助」填种子关键词，点「查联想词」拿选题灵感。",
-         "填入示例", "_fill_topic_demo"),
-    ],
-    # ★ v1.28.3：转录页原来用 QListWidget（自己画空态），换成状态表格后
-    #   也要登记空态引导，否则全站「每张表都有空态」的规矩破一个口子。
-    #   页面里另有 file_empty 提示，表格空时整体 setVisible(False)，
-    #   两层不会同时露出来说两遍。
-    "音视频转文本": [
-        ("转录状态", "还没有待转写的音视频",
-         "点「添加本地目录」可一次导入整个文件夹。加进来后，这里会直接标出每个文件是已转录还是待转录。",
-         "添加本地目录", "_add_folder"),
-    ],
     "选题挖掘": [
         ("爆粉比", "还没有挖到选题",
          "在上面填一个你所在行业的关键词，找出粉丝不多但数据很好的视频 —— "
@@ -494,11 +441,31 @@ _EMPTY_HINTS = {
          "识别后勾选，再点「下载选中」。",
          "去粘贴链接", "_empty_action"),
     ],
-    "竞品体检": [
-        (None, "还没有体检结果",
-         "在上方一行一个粘贴竞品的主页链接或 sec_uid，点「开始体检」，"
-         "一次把多个账号的粉丝、作品、获赞横向对比出来。",
-         "开始体检", "_run"),
+    "短剧下载": [
+        (None, "还没有解析结果",
+         "在上方粘贴短剧分享链接（一行一条），点「开始解析」，\n"
+         "解析成功后勾选，再点「下载选中」。",
+         "填入示例", "_fill_demo"),
+    ],
+    # ★ 2026-12-07：短剧成片恢复上架，四张表各给一句「下一步点哪」。
+    #   首列表头用来在多表页面里认出具体是哪张表（剧名 / # / 成片 / 段落）。
+    "短剧成片": [
+        ("剧名", "还没有剧集项目",
+         "点「新增剧集」，选一个装着整部剧的文件夹。\n"
+         "文件夹名就是剧名，集数会自动扫出来。",
+         "新增剧集", "_new_project"),
+        ("#", "还没有集数",
+         "先在上面选中一部剧，集数会自动列在这里。\n"
+         "换了素材就点「重新扫描」再读一遍。",
+         "重新扫描", "_scan"),
+        ("成片", "还没有成片",
+         "分析完选中剧集后，点「生成成片并导出」，\n"
+         "这里会列出每次导出的竖屏成片。",
+         "生成成片并导出", "_export"),
+        ("段落", "还没有分镜",
+         "在上面粘贴剧本，点「开始生成分镜」。\n"
+         "选中任意一段，下面会显示完整镜头与提示词。",
+         "开始生成分镜", "_run_script"),
     ],
     "评论区截流": [
         (None, "还没有截流结果",
@@ -510,15 +477,9 @@ _EMPTY_HINTS = {
          "粘贴对标账号的主页链接或 sec_uid，点「加入监控」；以后每次回到这一页"
          "刷新一次快照，慢慢就能看出他在涨还是在掉。", "加入监控", "_add"),
     ],
-    "数据趋势": [
-        (None, "还没有积累到趋势数据",
-         "这一页不用手动存：在「选题挖掘」「关键词抓取」「竞品体检」里抓到的结果"
-         "都会自动留一份。先从那几页跑一次，攒够两天数据就能画出曲线。",
-         "去抓一批数据", "goto:选题挖掘"),
-    ],
+    # 直播监控：完整版已下线，但免费版仍在售，空态照旧要挂（否则免费版
+    # 的历史回放表空着没有任何引导）。
     "直播监控": [
-        # ★ 精确匹配历史表的首列「文件名」：不登记的话它会回退到下面那条
-        #   None 引导，空历史表上浮出「还没有监控目标 / 添加监控」，文不对题。
         ("文件名", "还没有录制的回放",
          "录完的直播会自动列在这里，双击就能用电脑默认播放器打开。"
          "也可以点右边按钮先看看文件都存在哪。", "打开保存目录", "_open_save_dir"),
@@ -526,25 +487,23 @@ _EMPTY_HINTS = {
          "粘贴抖音直播间链接，或先搜索博主再选中；添加后软件会立刻查一次"
          "是不是正在直播，在播就直接开始录。", "添加监控", "_add"),
     ],
-    "GEO 监测": [
-        (None, "还没有监测结果",
-         "填品牌名（别名要补全，漏了会明明被提到却统计成没提到）、提问词和引擎 "
-         "Key，点「开始体检」，算出品牌在 AI 回答里被提到多少。",
-         "开始体检", "_run"),
+    # ★ 2026-12-05：转文本页恢复上线后补挂空态（品牌门禁 G 会逐个在册页点名）。
+    "音视频转文本": [
+        (None, "还没有待转写的文件",
+         "点「添加文件」选视频或音频，或直接把文件拖进窗口。\n"
+         "第一次用先到「引擎与模型」装引擎和模型。",
+         "添加文件", "_add_files"),
     ],
-    # 短剧成片有三张表，各自空的时候要说不同的话：
-    # 剧集为空 → 教他从文件夹起手；集为空 → 让他重新扫；成片为空 → 教他导出。
-    # 三张表的按钮直接指到页面自己的方法上，所以付费门禁一样会走到。
-    "短剧成片": [
-        ("剧名", "还没有剧集项目",
-         "点「新增剧集」，选中放着整部剧的那个文件夹，软件自己把每一集认出来。",
-         "新增剧集", "_new_project"),
-        ("#", "这一部剧还没扫出集",
-         "先在上面选中一部剧；扫得不理想就点「重新扫描」再认一次。",
-         "重新扫描", "_scan"),
-        ("成片", "还没有导出成片",
-         "选中一批集，点「生成成片并导出」，成片会直接落到输出目录里。",
-         "生成成片", "_export"),
+    # ★ 2026-12-06：公众号运营页恢复上线，四张结果表都要有各自的第一句引导。
+    "公众号运营": [
+        ("公众号", "还没有搜到公众号",
+         "输入名称或关键词，点「搜索公众号」。", "填入示例看效果", "_fill_demo"),
+        ("发布时间", "还没有拉到历史文章",
+         "先填公众号 ID（gh_…）或微信号，再查历史文章。", "去搜公众号 →", "_goto_accounts"),
+        ("评论者", "还没有选文章",
+         "在历史文章里选一条，点「查互动数据 →」。", "去拉历史文章 →", "_goto_article"),
+        ("类型", "还没有搜一搜选题",
+         "输入关键词，按文章 / 视频号筛一遍。", "填入示例关键词", "_fill_search_demo"),
     ],
 }
 
@@ -617,12 +576,14 @@ class MainWindow(QMainWindow):
         #   启动时整屏干净；按下 Tab 才依次进入控件（键盘可达性不受影响）。
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._focus_given = False
+        # ★ 2026-11-30：构造期先按浅色把控件都建出来（页面里有大量
+        #   mode="light" 的自绘组件），启动时由 app.py 调 set_theme("dark")
+        #   统一翻一遍 —— 直接在这里写 "dark" 会得到「深色外壳 + 浅色页面」。
         self._theme_mode = "light"
         self._nav_buttons = []
         self._pages = {}        # 页面名 -> 真实页面对象（业务用）
         self._scrolls = {}      # 页面名 -> 承载该页面的滚动容器（放进 stack）
         self._stack = QStackedWidget()
-        self._theme_btn = None
         self._guide_btn = None
         self._login_bar = None      # 顶部「未登录」提示条（跳过登录后才显示）
         self._group_heads = {}      # 分组名 -> 可点击的分组标题按钮
@@ -642,8 +603,35 @@ class MainWindow(QMainWindow):
         # 独立窗口：页面名 -> SubWindow。同一页只弹一个，重复点「独立窗口」
         # 把已开的那个 raise 出来，避免把 widget 借给两个父控件而崩掉。
         self._popouts = {}
+        # v3 外壳（标题栏 / 图标栏 / 二级列表 / 详情栏）
+        self._title_bar = None
+        self._rail = None
+        self._sub = None
+        self._sub_title = None
+        self._inspector = None
+        self._inspector_wanted = True
+        self._current_name = ""
+        # 四标签工作区外壳（tab_shell）；侧栏 nav 退为「全部功能」抽屉。
+        self._workspace = None
+        self._workspace_view = False     # 只有一个界面：侧栏导航 + 注册页栈
+        self._drawer_visible = False
+        # ★ 2026-11-29：详情栏「最近日志」只显示本次启动之后写的行。
+        #   原来直接读 app.log 末尾，客户会看到几天前甚至上一版的旧 Traceback，
+        #   以为软件一直在报错。这里记下启动时的文件大小当起点。
+        self._log_start = self._log_size()
         self._build_ui()
         self._refresh_nav_icons()
+
+    @staticmethod
+    def _log_size():
+        """当前日志文件大小（拿不到就是 0，读日志时从 0 开始 = 退化为原行为）。"""
+        try:
+            from pathlib import Path
+            from justoneapi_collector.logger import log_file_path
+            p = Path(log_file_path())
+            return p.stat().st_size if p.exists() else 0
+        except Exception:                                    # noqa: BLE001
+            return 0
 
     def _build_login_banner(self) -> QFrame:
         """顶部「未登录」常驻提示条（跳过强制登录后才出现）。
@@ -688,116 +676,143 @@ class MainWindow(QMainWindow):
             pass
 
     def _build_ui(self):
+        t = tokens(self._theme_mode)
         root = QWidget()
+        root.setObjectName("v3Root")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setSpacing(0)
         outer.setContentsMargins(0, 0, 0, 0)
         self._login_bar = self._build_login_banner()
         outer.addWidget(self._login_bar)
+
+        # ── v3 标题栏（40px）────────────────────────────────────────────
+        # 系统边框保留（见 showEvent 的 apply_native_titlebar），这里只做内容区
+        # 顶部那条：品牌 / 面包屑 / Ctrl+K 搜索 / 详情栏开关。
+        self._title_bar = TitleBar(
+            t, branding.APP_DISPLAY_NAME, f"v{branding.APP_VERSION}")
+        self._title_bar.searchClicked.connect(self._open_palette)
+        self._title_bar.inspectorToggled.connect(self._set_inspector_visible)
+        # ★ 2026-12-03：客户反馈「怎么还有两个不同的界面」——四标签控制台
+        #   与侧栏导航同时存在。这里统一成**唯一**的侧栏导航界面（就是近几版
+        #   一直在改的那套），不再提供「全部功能」抽屉切换入口。
+        outer.addWidget(self._title_bar)
+
         h = QHBoxLayout()
         h.setSpacing(0)
         h.setContentsMargins(0, 0, 0, 0)
 
+        # ── v3 导航（单栏，2026-11-30）────────────────────────────────
+        # ★ 原来图标栏 + 二级列表是两栏：左边一组两个字的图标按钮，右边再列
+        #   一列同名分组的功能。客户看到的是「两套导航并排」，1024 窗口下
+        #   光导航就吃掉 250px，而且两块选中态互相打架。
+        #   概念稿（以及客户说「布局清晰」的那版预览）都是**一栏分组列表**：
+        #   分组名一行小灰字，下面是功能项。这里把图标栏收进代码（对象保留，
+        #   切页同步逻辑不用改），只留一栏。
+        self._rail = Rail(
+            t, [(g, _RAIL_LABEL.get(g, g[:2])) for g, _ in NAV_GROUPS],
+            current=NAV_GROUPS[0][0], with_settings=False, width=68)
+        self._rail.changed.connect(self._on_rail_clicked)
+        self._rail.setVisible(False)
+
+        # ── 分组列表：品牌块 + 分组标题 + 组内功能（224px）─────────────
         nav = QFrame()
         nav.setObjectName("NavBar")
-        nav.setFixedWidth(252)
+        nav.setFixedWidth(224)
         nv = QVBoxLayout(nav)
-        nv.setContentsMargins(12, 16, 12, 16)
-        nv.setSpacing(4)
+        nv.setContentsMargins(14, 18, 14, 14)
+        nv.setSpacing(2)
 
-        logo_row = QHBoxLayout()
-        self._logo_icon = QLabel()
-        self._logo_icon.setPixmap(
-            logo_icon(accent_color(self._theme_mode)).pixmap(QSize(24, 24)))
-        logo_row.addWidget(self._logo_icon)
-        self._logo_label = QLabel(branding.APP_DISPLAY_NAME)
-        # 22px：品牌名是整屏唯一该用「展示级」字号的文字，改版前和正文同级
-        self._logo_label.setStyleSheet(
-            f"font-size:22px;font-weight:700;"
-            f"color:{accent_color(self._theme_mode)};padding:2px 8px 14px;"
-            f"letter-spacing:1px;")
-        logo_row.addWidget(self._logo_label)
-        logo_row.addStretch()
-        nv.addLayout(logo_row)
+        # 品牌块：34px 橙渐变圆角方块 + 名称 + 版本小字（设计稿 .brand）
+        brand = QWidget()
+        brand.setObjectName("NavBrandBlock")
+        bl = QHBoxLayout(brand)
+        bl.setContentsMargins(4, 0, 4, 12)
+        bl.setSpacing(10)
+        mark = QLabel((branding.APP_DISPLAY_NAME or "捕")[:1])
+        mark.setObjectName("NavBrandMark")
+        mark.setMinimumSize(34, 34)
+        mark.setMaximumSize(34, 34)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+            " stop:0 #FF6A3D, stop:0.6 #FF9A5A, stop:1 #FFCF6B);"
+            "color:#1A0D06; border-radius:11px;"
+            "font-size:16px; font-weight:700;")
+        btxt = QVBoxLayout()
+        btxt.setContentsMargins(0, 0, 0, 0)
+        btxt.setSpacing(0)
+        bname = QLabel(branding.APP_DISPLAY_NAME)
+        bname.setObjectName("NavBrand")
+        bsub = QLabel(f"v{branding.APP_VERSION}")
+        bsub.setObjectName("NavBrandSub")
+        btxt.addWidget(bname)
+        btxt.addWidget(bsub)
+        bl.addWidget(mark)
+        bl.addLayout(btxt, 1)
+        nv.addWidget(brand)
+
+        # 当前分组名（图标栏点了哪一组，这里显示哪一组）
+        # ★ 单栏之后分组标题自己就在列表里，这行标题会变成重复信息，隐藏。
+        self._sub_title = QLabel(NAV_GROUPS[0][0])
+        self._sub_title.setObjectName("NavGroupTitle")
+        self._sub_title.setVisible(False)
+        nv.addWidget(self._sub_title)
+
+        # 每组一块：分组标题 + 组内功能，全部竖排在栏里（单栏导航）
+        self._sub = QWidget()
+        self._sub.setObjectName("v3Sub")
+        self._sub_lay = QVBoxLayout(self._sub)
+        self._sub_lay.setContentsMargins(0, 0, 0, 0)
+        self._sub_lay.setSpacing(2)
+        # 分组列表放进滚动区：设计稿里所有分组都摊开（一列看全），
+        # 20 个页面在 760 高的窗口里一定超高 —— 让列表自己滚，
+        # 而不是把每个条目压扁到看不清（旧行为）。
+        from PySide6.QtWidgets import QScrollArea as _QSA
+        nav_scroll = _QSA()
+        nav_scroll.setObjectName("NavScroll")
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        nav_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav_scroll.setWidget(self._sub)
+        nv.addWidget(nav_scroll, 1)
 
         first_name = None
         saved = self.ctx.settings.get(_NAV_STATE_KEY) or {}
         for group, items in NAV_GROUPS:
             collapsible = group not in _NAV_PINNED
-            # ★ body 必须是 QFrame（2026-10-26）：纯 QWidget 不吃 QSS 的
-            #   border-left，层级导轨那根竖线会整根不画 —— QWidget 没有
-            #   paintEvent 去描边框，这是 Qt 的老规矩，写了不报错也不生效。
+            # body 必须是 QFrame：QWidget 没有 paintEvent，QSS 的边框不生效
             body = QFrame()
             body.setObjectName("NavGroupBody")
             body.setFrameShape(QFrame.Shape.NoFrame)
-            # ★ 组内功能项卡片化（2026-11-25）：分组头 / 手风琴骨架一律不动，
-            #   只把组内二级入口从竖排文字改成 2 列网格 —— 每项是一块可点的
-            #   卡片，客户说"直接选择点击，对应右侧展开"。
-            #   单功能组（开始 / 设置 / 免费版各组）自然退化成单列。
-            bv = QGridLayout(body)
-            bv.setContentsMargins(8, 2, 8, 8)
-            bv.setHorizontalSpacing(8)
-            bv.setVerticalSpacing(8)
+            bv = QVBoxLayout(body)
+            bv.setContentsMargins(0, 0, 0, 0)
+            bv.setSpacing(4)
             self._group_bodies[group] = []
-            cols = max(1, min(2, len(items)))
 
+            # ★ 分组标题就是这一栏里的小节名（11px 灰字），点它收起/展开组内功能
             gt = QPushButton(group)
-            # 分组标题用 11px：它是"分隔标签"，不该跟导航项抢视觉重量。
-            # ★ 2026-10-17 二次改版去掉「常用（4）」这种括号计数：
-            #   括号计数是开发者工具的语感（VS Code 的数量徽标），
-            #   苹果 / Linear 的侧栏分组只有名字。客户也不关心"这组有几个"，
-            #   他关心的是"我要的那个在哪"，而这件事由 Ctrl+K 负责。
-            # ★ 一级菜单（2026-10-26 二级化改版）
-            #   改版前它是「一行小灰字 + 箭头」，看着像分隔符，客户不会去点；
-            #   17 个功能仍然几乎同时在视野里 —— 这才是最挤的地方。
-            #   现在它是真正的一级菜单：更大、更重、可点，点一下展开这一组并
-            #   直接落到组内上次用的功能；二级（具体功能）缩进在它下面。
-            #   同一时刻只展开一组（手风琴），侧栏行数从「最多 22 行」压到 10 行内。
             gt.setObjectName("NavRoot")
-            # ★ 分组头不参与 Tab（2026-10-18）：它是"收/展"开关，不是功能入口，
-            #   键盘用户走 Ctrl+K 或 Tab 到导航项就够了。否则按 Tab 第一下就落在
-            #   「开始」上，一整条 2px 墨色焦点环横贯侧栏，看着像整组被选中。
+            gt.setParent(body)
             gt.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            gt.setCursor(Qt.CursorShape.PointingHandCursor)
             gt.setIconSize(QSize(12, 12))
             gt.setText(group)
+            gt.setCheckable(True)
+            # 「开始」「设置」各只有一个入口，标题和条目同名 —— 只留条目
+            gt.setVisible(group not in _NAV_PINNED)
+            gt.clicked.connect(lambda _c=False, g=group: self._on_root_toggle(g))
+            bv.addWidget(gt)
             self._group_heads[group] = gt
-            nv.addWidget(gt)
 
-            if collapsible:
-                collapsed = bool(saved.get(group, group in _NAV_DEFAULT_COLLAPSED))
-                gt.setCheckable(True)
-                gt.setChecked(not collapsed)
-                # ★ 只接 clicked，不接 toggled（2026-10-26）
-                #   toggled 会在 _set_group_collapsed 内部 blockSignals 之外
-                #   的 setChecked 上连带触发，两个信号都接会互相把状态翻回去，
-                #   表现为「点了一下没反应 / 要点两下」。
-                gt.clicked.connect(
-                    lambda _ck=False, g=group: self._on_root_clicked(g))
-                gt.setToolTip(f"展开「{group}」（再点一下收起）")
-            else:
-                collapsed = False
-                gt.clicked.connect(
-                    lambda _ck=False, g=group: self._on_root_clicked(g))
-                gt.setToolTip(f"打开「{group}」")
-            nv.addWidget(body)
-
-            # ★ 单功能分组（开始/设置）不画分组头按钮（2026-11-21）：
-            #   这两组各只有一个功能，分组头「设置」+ 子项「设置」连着出现两次，
-            #   客户截图里就是这个重复。现在只保留真正的子项按钮入口：
-            #   分组头对象照建（手风琴 / 选中态 / Ctrl+K 都依赖它），只是不加进布局。
-            hide_head = group in _NAV_PINNED and len(items) == 1
-            if hide_head:
-                gt.setVisible(False)
-            for idx, name in enumerate(items):
+            for name in items:
                 btn = QPushButton(name)
                 btn.setObjectName("NavItem")
                 btn.setCheckable(True)
                 btn.setIconSize(QSize(18, 18))
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn.clicked.connect(lambda _checked=False, n=name: self._switch(n))
-                # idx 从 0 起：// cols 是行，% cols 是列
-                bv.addWidget(btn, idx // cols, idx % cols)
+                bv.addWidget(btn)
                 self._nav_buttons.append((name, btn))
                 self._group_bodies[group].append(btn)
                 # ★ 单个页面构造失败绝不能拖垮整个窗口（2026-10-19 客户报障）：
@@ -829,24 +844,29 @@ class MainWindow(QMainWindow):
                 if first_name is None:
                     first_name = name
 
-            self._apply_group_collapsed(group, collapsed)
+            # 组内按钮不需要均分整列高度：靠外层唯一一根 stretch 顶住即可
+            self._sub_lay.addWidget(body)
+            # 沿用上次的收纳状态（完整版默认收起「分析 / 更多工具」）；
+            # 免费版每组只有唯一入口，必须常驻，不参与折叠。
+            collapsed = False if group in _NAV_ALWAYS_OPEN else (
+                bool(saved.get(group, group in _NAV_DEFAULT_COLLAPSED))
+                if collapsible else False)
+            self._set_group_collapsed(group, collapsed, persist=False)
             self._group_items[group] = list(items)
-            self._group_of = getattr(self, "_group_of", {})
             for name in items:
                 self._group_of[name] = group
                 self._last_in_group.setdefault(group, name)
 
-        # 手风琴收敛：最多只让一组摊开。
-        # 老客户上次可能同时展开了两三组，一进软件侧栏还是一长串 —— 那这次
-        # 改版对他就没有意义。所以启动时按导航顺序保留**第一组**展开，其余
-        # 收起（persist=False：这是本次会话的临时整理，不覆盖他存过的状态）。
-        self._collapse_others(None)
+        self._sub_lay.addStretch(1)
+
+        # 手风琴收敛：★ 2026-11-30 取消开机时"只留第一组展开"。
+        # 设计稿的左栏是一整列分组 + 功能项（一眼看全），而开机只摊开第一组
+        # 会让侧栏大半是空的、像加载失败。现在按上次保存的状态（默认只收起
+        # 「分析 / 更多工具」）恢复；客户自己收起的分组仍然保持收起。
         nv.addStretch()
-        self._theme_btn = QPushButton("切换深色 / 浅色")
-        self._theme_btn.setObjectName("NavItem")
-        self._theme_btn.setIconSize(QSize(18, 18))
-        self._theme_btn.clicked.connect(self._toggle_theme)
-        nv.addWidget(self._theme_btn)
+        # ★ 2026-12-04：去掉浅色主题 —— 客户反馈白底和这套深色视觉放一起违和。
+        #   软件固定深色（app.py 启动 set_theme("dark")），侧栏不再有切换入口。
+        #   _toggle_theme 仍保留给离屏自检 / 截图脚本使用。
 
         # 「使用教程」入口：打开快速上手对话框，与左侧页面导航平级
         self._guide_btn = QPushButton("使用教程")
@@ -895,19 +915,112 @@ class MainWindow(QMainWindow):
             ver.setObjectName("Meta")
             ver.setStyleSheet("padding:10px 12px 2px;background:transparent;")
             ver.setToolTip("当前版本 · 反馈问题时请附上这个版本号")
+            # 版本号已经写在品牌块里，这里不再重复显示（对象保留给排障定位）。
+            ver.setVisible(False)
             self._ver_label = ver
             nv.addWidget(ver)
 
+        # 栏底状态：设计稿 .rail-foot —— 分隔线 + 圆点状态 + 一行 mono 小字
+        foot = QFrame()
+        foot.setObjectName("NavFoot")
+        fv = QVBoxLayout(foot)
+        fv.setContentsMargins(10, 10, 10, 0)
+        fv.setSpacing(2)
+        foot_line = QFrame()
+        foot_line.setObjectName("HSep")
+        foot_line.setFixedHeight(1)
+        fv.addWidget(foot_line)
+        demo_mode = bool(getattr(self.ctx, "demo", False))
+        dot_color = "#F3C453" if demo_mode else "#3DDC97"
+        st = QLabel(
+            f'<span style="color:{dot_color};">●</span> '
+            f'{"演示模式" if demo_mode else "采集服务已连接"}')
+        st.setObjectName("NavStatus")
+        fv.addWidget(st)
+        note = QLabel(f"v{APP_VERSION}" if APP_VERSION else "")
+        note.setObjectName("NavNote")
+        fv.addWidget(note)
+        nv.addWidget(foot)
+
+        # ── 侧栏降级为「全部功能」抽屉 ────────────────────────────────
+        #   224px NavBar 与它承载的注册页栈整体保留（门禁钉死 _switch /
+        #   _scrolls / popout_current 全部还靠它们），默认隐藏，由 GlobalBar
+        #   的「全部功能」按钮唤出。四标签才是默认的内容区展示壳。
+        nav.setVisible(False)
+        self._nav_drawer = nav
         h.addWidget(nav)
+        # ★ 顺序要害：self._stack 必须先于 workspace 加进布局。_smoke.py
+        #   用 window.findChild(QStackedWidget) 取「第一个」栈并断言它有
+        #   NAV_GROUPS 那么多项；workspace 内部的栈是它的孙节点，排后面。
         h.addWidget(self._stack, 1)
+        self._stack.setVisible(False)
+
+        # ── 单一界面：侧栏导航 + 注册页栈 ──────────────────────────────
+        # ★ 2026-12-03：四标签控制台（ConsoleShell）整套下线，避免客户看到
+        #   两套界面。业务能力全部由 page_registry 的注册页承载。
+        self._workspace = None
+
+        # ── 详情栏：设计稿里没有右栏，信息全部落到页面里 ──────────────
+        #   对象置空（相关同步函数都有 None 守卫），布局里不再占 260px。
+        self._inspector = None
+
         outer.addLayout(h, 1)
         # Ctrl+K 功能搜索：折叠分组之后，这是「按名字直达」的唯一出口
         install_shortcut(self, self._open_palette)
+        self._apply_shell_qss()
         if first_name:
             self._switch(first_name)
+        # _switch 会唤出抽屉视图（见 _switch 里的 _reveal_registered_page）；
+        # 构建完成后再明确一次：只有侧栏导航这一套界面。
+        self._set_view(workspace=False)
+
+    # ------------------------------------------------------------ 四标签 / 抽屉
+    def _set_view(self, workspace: bool):
+        """在「四标签工作区」与「全部功能抽屉（原导航+注册页栈）」之间切换。"""
+        self._workspace_view = bool(workspace)
+        if self._nav_drawer is not None:
+            self._nav_drawer.setVisible(not workspace)
+        if self._stack is not None:
+            self._stack.setVisible(not workspace)
+        if self._workspace is not None:
+            self._workspace.setVisible(workspace)
+        # 预览 A 没有独立的 40px GlobalBar：控制台自己带顶栏（面包屑 + 在线点），
+        # 因此默认界面把它收起；切到「全部功能」抽屉时再放出来（按钮在 Bar 上）。
+        if self._title_bar is not None:
+            self._title_bar.setVisible(not workspace)
+
+    def _toggle_all_functions_drawer(self):
+        """GlobalBar「全部功能」按钮：展开/收起抽屉侧栏。"""
+        self._set_view(workspace=not self._workspace_view)
+
+    def _reveal_registered_page(self):
+        """切到在册页时露出抽屉侧栏：让 _switch 后的页面真能看见。"""
+        if not self._workspace_view:
+            return
+        self._set_view(workspace=False)
+
+    def _on_workspace_tab(self, key: str):
+        """四标签切换：只更新面包屑与当前页名，页面内容由 WorkspaceTabs 自管。"""
+        label = {
+            "short_video": "短视频解析", "drama": "短剧工作台",
+            "live": "直播录制监控", "transcribe": "本地转文本",
+        }.get(key, key)
+        self._current_name = label
+        if self._title_bar is not None:
+            self._title_bar.set_crumb(label)
 
     def switch_to(self, name: str):
-        """切到指定页面（对外：工作台卡片与跨页跳转用）。页面不存在时忽略。"""
+        """切到指定页面（对外：工作台卡片与跨页跳转用）。页面不存在时忽略。
+
+        「短剧成片 / 音视频转文本」这类只在四标签里、不在注册页栈里的页面
+        走工作区；其余在册页始终走原 ``_switch``（门禁与跨页跳转都依赖它）。
+        """
+        if self._workspace is not None and name in (
+                "短剧成片", "短剧解析", "音频转文本", "音视频转文本",
+                "本地转文本", "转文本") \
+                and self._workspace.switch_to(name):
+            self._set_view(workspace=True)
+            return
         self._switch(name)
 
     # ------------------------------------------------------------ 一键导出日志
@@ -924,6 +1037,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, e):                                   # noqa: N802
         """首次显示时把焦点收回到窗口本身（见 __init__ 里的说明）。"""
         super().showEvent(e)
+        self._update_inspector_visibility()
         if not self._focus_given:
             self._focus_given = True
             self.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -944,12 +1058,10 @@ class MainWindow(QMainWindow):
         head = self._group_heads.get(group)
         if head is None or group in _NAV_PINNED:
             return
-        # 收起 → 朝右 ▸（"内容在里面，还没摊开"）；展开 → 朝下 ▾。
-        # 这是 Finder / 文件树的通行写法。原写法收起用 ^，实拍时三个分组标题
-        # 全挂着 ^ 却没有内容，读起来像「已经展开」—— 反而更像坏了。
-        collapsed = not head.isChecked()
-        color = nav_text_color(self._theme_mode)
-        head.setIcon(group_caret_icon(color, 12, collapsed))
+        # ★ 2026-11-30：设计稿的分组标题是一行纯小字（没有箭头 / 展开符）。
+        #   折叠仍然可用（点标题就摊开），只是不再画那个 ▸ / ▾。
+        from PySide6.QtGui import QIcon
+        head.setIcon(QIcon())
 
     def _apply_group_collapsed(self, group: str, collapsed: bool):
         """实际显隐一组里的导航项，并记下展开状态（见 _is_expanded 注释）。"""
@@ -979,6 +1091,9 @@ class MainWindow(QMainWindow):
             head.setChecked(not collapsed)
             head.blockSignals(False)
         self._apply_group_collapsed(group, collapsed)
+        if not collapsed:
+            # 展开 = 这一组进前台：二级列表换页、图标栏选中同步
+            self._show_group_panel(group)
         if not persist:
             return
         try:
@@ -1032,43 +1147,63 @@ class MainWindow(QMainWindow):
                 self._set_group_collapsed(g, True, persist=False)
 
     def _on_root_clicked(self, group: str):
-        """一级菜单被点：展开这一组并落到组内上次的功能；已展开则收起。
+        """一级入口被点：落到组内上次的功能。
 
-        ★ 为什么要「落到上次的功能」
-          二级菜单的价值是"点大类 → 看到这一类"，但如果每次都弹回组内第一项，
-          客户从一个功能跳去同组另一个功能时会被拽回原点，等于多了半步操作。
+        ★ v3 起一级入口由图标栏承担（见 _on_rail_clicked），这个方法保留为
+          同一套语义的入口 —— 收起 / 展开不再靠点标题，而是「选哪一组」。
         """
         items = self._group_items.get(group) or []
         if not items:
             return
         target = self._last_in_group.get(group) or items[0]
+        self._switch(target)
+
+    def _on_root_toggle(self, group: str):
+        """点分组标题：收起 / 展开这一组（单栏导航里的手风琴）。
+
+        「开始」「设置」不参与折叠：各自只有一个入口，点标题等于「进那一页」。
+        """
         if group in _NAV_PINNED:
-            # 开始 / 设置只有一项：一级就是功能本身，点一下直接进
-            self._switch(target)
+            self._on_root_clicked(group)
             return
         if self._is_expanded(group):
             self._set_group_collapsed(group, True, persist=True)
+        else:
+            self._collapse_others(group)
+            self._set_group_collapsed(group, False, persist=True)
+
+    def _on_rail_clicked(self, group: str):
+        """图标栏选组：直接落到这一组上次看的那一页。"""
+        self._on_root_clicked(group)
+
+    def _show_group_panel(self, group: str):
+        """把二级列表切到某一组，并同步图标栏选中态与组名标题。"""
+        if not group:
             return
-        self._collapse_others(group)
-        self._set_group_collapsed(group, False, persist=True)
-        self._switch(target)
+        groups = [g for g, _ in NAV_GROUPS]
+        # ★ 单栏导航后列表不再分页（所有分组竖排），setCurrentIndex 不再适用。
+        if self._sub is not None and group in groups and hasattr(self._sub, "setCurrentIndex"):
+            self._sub.setCurrentIndex(groups.index(group))
+        if self._sub_title is not None:
+            self._sub_title.setText(group)
+        if self._rail is not None:
+            self._rail.set_current(group)
 
     def _ensure_group_expanded(self, name: str):
-        """跳到某个页面时，先把它所在的组展开。
+        """跳到某个页面时，把它所在的组切到前台。
 
-        ★ 不这么做就会出现最难受的一种 bug：从 Ctrl+K 跳到一个折叠组里的页面，
-          内容区已经换了，但侧栏里看不到这个页面被选中 —— 客户会以为点错了。
+        ★ 不这么做就会出现最难受的一种 bug：从 Ctrl+K 跳到一个收起的组里的
+          页面，内容区已经换了，但侧栏里看不到这个页面被选中 —— 客户会以为
+          点错了。
         """
         group = self._group_of.get(name)
-        if not group or group in _NAV_PINNED:
+        if not group:
             return
-        hidden = not any(b.isVisible()
-                         for b in self._group_bodies.get(group, []))
-        # 手风琴：不管是不是已经摊开，都先把它人压平，保证侧栏只有一组是开的
-        self._collapse_others(group)
-        if hidden:
-            # persist=False：只是「让客户看见他跳到了哪」，不代表他改了侧栏布局
-            self._set_group_collapsed(group, False, persist=False)
+        # ★ 2026-11-30：不再「一切页就把别的组压平」。
+        #   设计稿的左栏是一整列常驻列表，客户跳页时侧栏不该突然缩水；
+        #   这里只保证目标组是展开的（客户亲手收起的分组仍然保持收起）。
+        # persist=False：只是「让客户看见他跳到了哪」，不代表他改了侧栏布局
+        self._set_group_collapsed(group, False, persist=False)
 
     def _open_palette(self):
         """唤起 Ctrl+K 功能搜索。"""
@@ -1080,9 +1215,6 @@ class MainWindow(QMainWindow):
             if text == "使用教程":
                 open_guide(self, None)
                 return
-            if text == "切换深色 / 浅色":
-                self._toggle_theme()
-                return
             self._switch(text)
 
         app = QApplication.instance()
@@ -1092,25 +1224,98 @@ class MainWindow(QMainWindow):
         palette.exec_at(self)
 
     def _mark_active_root(self, group: str | None):
-        """把当前所在的一级菜单标成「你在这里」。
+        """把当前所在的一级入口标成「你在这里」——图标栏选中 + 组名标题。"""
+        if group:
+            self._show_group_panel(group)
 
-        ★ 为什么不用 checked 而是动态属性
-          一级按钮的 checked 已经被「这一组是否展开」占用（=_is_expanded）。
-          两套语义挤在一个布尔量上，客户只要展开某组就会被误判成"选中了它"。
-          Qt 的属性选择器是干净的第二个通道：setProperty("current") 配 QSS 的
-          [current="true"]，跟展开状态互不打搅。
+    # ------------------------------------------------------------ v3 外壳
+    def _apply_shell_qss(self):
+        """把 v3 组件自己的样式表重套一遍（主题切换后必须调用）。
+
+        ★ 只套在标题栏 / 图标栏 / 详情栏三个子树上，不套 root：
+          build_qss 里有 QWidget{color;font-size} 通配，套到 root 会顺着
+          级联压掉各页面自己的字号与配色（改版前踩过同样的坑）。
         """
-        for g, head in self._group_heads.items():
-            same = (g == group)
-            if bool(head.property("current")) == same:
-                continue
-            head.setProperty("current", same)
-            # ★ 改了属性必须 polish：QSS 只在样式重算时才读属性，不刷新就等于
-            #   "点了没反应"（与 Primary 按钮改名那处完全同一个坑）。
-            st = head.style()
-            st.unpolish(head)
-            st.polish(head)
-            head.update()
+        t = tokens(self._theme_mode)
+        qss = build_qss(t)
+        for w in (self._title_bar, self._rail, self._inspector):
+            if w is not None:
+                w.setStyleSheet(qss)
+        if self._title_bar is not None:
+            self._title_bar.apply_theme(t)
+        if self._inspector is not None:
+            self._inspector.apply_theme(t)
+            self._sync_inspector(self._current_name)
+
+    def _sync_inspector(self, name: str):
+        """把当前页的真实信息推给详情栏（不造任何假指标）。"""
+        self._current_name = name
+        group = self._group_of.get(name, "")
+        if self._title_bar is not None:
+            self._title_bar.set_crumb(f"{group} / {name}" if group else name)
+        if self._inspector is None:
+            return
+        rows = [
+            ("分组", group or "-"),
+            ("版本", f"v{branding.APP_VERSION}"),
+            ("主题", "深色" if self._theme_mode == "dark" else "浅色"),
+        ]
+        self._inspector.set_context(name, rows, self._log_tail())
+
+    def _log_tail(self, lines: int = 8) -> str:
+        """读「本次启动之后」的日志尾部（只读尾部 4KB，不整读大文件）。
+
+        ★ 2026-11-29：从启动时记下的字节位置开始读。旧实现读的是文件最后
+          8 行，客户一打开软件就能看到上一版留下的 Traceback，误以为当前
+          版本一直在崩。这次还没写日志就明确说「本次启动还没有日志」。
+        """
+        try:
+            from pathlib import Path
+            from justoneapi_collector.logger import log_file_path
+            p = Path(log_file_path())
+            if not p.exists():
+                return "（还没有日志）"
+            start = int(getattr(self, "_log_start", 0) or 0)
+            with p.open("rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                if start > size:                 # 日志轮转/被清空过 → 退回读末尾
+                    start = 0
+                fh.seek(max(start, size - 4096))
+                text = fh.read().decode("utf-8", "replace")
+            kept = [ln for ln in text.splitlines() if ln.strip()]
+            if not kept and start:
+                return "（本次启动还没有日志）"
+            return "\n".join(kept[-lines:]) or "（日志为空）"
+        except Exception:                                    # noqa: BLE001
+            return "（日志不可读）"
+
+    def _on_inspector_action(self, action: str):
+        if action == "log":
+            self._export_logs()
+        elif action == "guide":
+            open_guide(self, None)
+
+    def _set_inspector_visible(self, on: bool):
+        """标题栏「详情栏」开关：记住意愿，再由窗口宽度决定实际显隐。"""
+        self._inspector_wanted = bool(on)
+        self._update_inspector_visibility()
+
+    def _update_inspector_visibility(self):
+        if self._inspector is None:
+            return
+        # 页面最小宽度最大的一页（文案仿写）要 901px：图标栏 68 + 二级列表
+        # 184 + 详情栏 260 = 512，所以窗口到 1424 宽才敢常驻详情栏；
+        # 窄窗口自动收起，标题栏的「详情栏」按钮随时能叫回来。
+        show = self._inspector_wanted and self.width() >= 1424
+        if self._inspector.isVisible() != show:
+            self._inspector.setVisible(show)
+        if self._title_bar is not None:
+            self._title_bar.set_inspector_checked(show)
+
+    def resizeEvent(self, e):                                 # noqa: N802
+        super().resizeEvent(e)
+        self._update_inspector_visibility()
 
     # ------------------------------------------------------------ 独立窗口
     def popout_current(self):
@@ -1173,6 +1378,10 @@ class MainWindow(QMainWindow):
             traceback.print_exc()
 
     def _switch(self, name):
+        # 切到在册页时露出抽屉侧栏（_build_ui 结束时再显式回到四标签视图）。
+        # 门禁 _validate_window_sizing 直接调 _switch("工作台") 后取
+        # _stack.currentWidget()，这条调用链必须原样可用。
+        self._reveal_registered_page()
         # 若目标页此刻正被借到独立窗口里，先关闭它把 widget 还回来，
         # 否则主界面这一格会是空白（widget 同时只能有一个父控件）。
         popped = self._popouts.get(name)
@@ -1234,30 +1443,35 @@ class MainWindow(QMainWindow):
                 #   而我们这边什么线索都没有。写进日志，客户把日志发过来
                 #   就能直接看到是哪一页、哪一行、什么异常。
                 _log_page_fault(name, "刷新数据", exc)
+        # 详情栏 / 面包屑跟着当前页走（只推真实信息）
+        self._sync_inspector(name)
 
     def _refresh_nav_icons(self):
         """按当前主题色与选中态刷新所有导航图标 + 主题切换按钮图标。
 
-        选中项背景是实心靛蓝（见 QSS 的 NavItem:checked），图标必须用反白色，
-        否则靛蓝底 + 靛蓝图标 = 依然看不清（这正是用户反馈的「高亮没显示」）。
+        ★ v3 起选中态背景是浅柠檬（QSS NavItem:checked），图标用与文字同色
+          的深/浅墨色即可；老版的「反白图标」是为实心靛蓝底准备的，放在
+          浅底上会变成白底白字。
         """
         normal = nav_text_color(self._theme_mode)
         accent = accent_color(self._theme_mode)
-        active_icon = nav_active_icon_color(self._theme_mode)
         for n, btn in self._nav_buttons:
             active = btn.isChecked()
-            btn.setIcon(nav_icon(n, active_icon if active else normal))
-        if self._theme_btn is not None:
-            # 当前浅色 → 显示月亮（去深色）；当前深色 → 显示太阳
-            self._theme_btn.setIcon(theme_toggle_icon(self._theme_mode == "light", accent))
+            btn.setIcon(nav_icon(n, normal))
+        # 图标栏：用组内第一个功能的图标代表这一组，主题切换后一起重画
+        if self._rail is not None:
+            for g, rb in self._rail.buttons().items():
+                first = (self._group_items.get(g) or [None])[0]
+                if first:
+                    rb.setIcon(nav_icon(first, normal))
         # 品牌名与 logo 也跟主题色走（浅色墨 / 深色柠檬）——
         # 改版前这里写死 #6366F1，切主题后紫标孤零零留在左上一整个版本。
         if getattr(self, "_logo_label", None) is not None:
             self._logo_label.setStyleSheet(
-                f"font-size:22px;font-weight:700;color:{accent};"
-                f"padding:2px 8px 14px;letter-spacing:1px;")
+                f"font-size:16px;font-weight:700;color:{accent};"
+                f"padding:2px 4px 10px;letter-spacing:1px;")
         if getattr(self, "_logo_icon", None) is not None:
-            self._logo_icon.setPixmap(logo_icon(accent).pixmap(QSize(24, 24)))
+            self._logo_icon.setPixmap(logo_icon(accent).pixmap(QSize(20, 20)))
         if self._guide_btn is not None:
             # 问号圈图标：与导航文字同色，保持低调
             self._guide_btn.setIcon(help_icon(normal))
@@ -1273,6 +1487,18 @@ class MainWindow(QMainWindow):
         for _g in self._group_heads:
             self._refresh_group_icon(_g)
 
+    def set_theme(self, mode: str):
+        """对外指定主题（启动时用）。与当前一致则什么都不做。
+
+        ★ 为什么不在构造期直接写 self._theme_mode = "dark"：
+          页面里大量自绘组件（指标条、分段页签、图表）构造时写死 mode="light"，
+          只在主题切换流程里才会被 apply_theme 重刷。启动时统一翻一遍，
+          才能保证「外壳深色 + 页面也是深色」，不会出现半深半浅。
+        """
+        if mode not in ("light", "dark") or mode == self._theme_mode:
+            return
+        self._toggle_theme()
+
     def _toggle_theme(self):
         self._theme_mode = "dark" if self._theme_mode == "light" else "light"
         # 系统标题栏跟着变（QSS 管不到它，必须单独调 DWM）。
@@ -1287,6 +1513,12 @@ class MainWindow(QMainWindow):
             # 后面 _refresh_guide_banners 里各页面的 apply_theme 会用 palette 精修。
             restyle_tree(self, self._theme_mode)
         self._refresh_nav_icons()
+        # v3 外壳（标题栏 / 图标栏 / 详情栏）的样式表是自己按 token 生成的，
+        # app 级 QSS 重套不到它，必须单独再来一遍，否则深色下壳还是浅色。
+        self._apply_shell_qss()
+        # 四标签条 / 工作区内已构造的页面自绘组件也跟着换色
+        if self._workspace is not None:
+            self._workspace.apply_theme(self._theme_mode)
         self._refresh_guide_banners()
         # ★ 字距 / 等宽数字必须最后补：QSS 每次重套都会把字体重置回默认字距，
         #   它又没有 letter-spacing 属性，只能在样式全部落定之后走 QFont。

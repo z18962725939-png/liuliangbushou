@@ -4,7 +4,7 @@
 导出成表格交给运营去私信/加微 —— 也就是代运营行话里的「评论区截流」。
 
 怎么用：
-    1. 粘贴对标视频链接（一行一个），或从「关键词抓取」导出的 Excel 直接导入
+    1. 粘贴对标视频链接（一行一个），或从 Excel / CSV / TXT 直接导入
     2. 选抓多少页（每页 20 条评论）
     3. 点开始 → 结果表里只留下命中「意图词」的评论
     4. 导出 Excel：昵称 / 抖音号 / 主页链接 / 评论内容 / 点赞 / 时间
@@ -12,19 +12,21 @@
 成本：评论接口 0.1 元/次，一个视频 1 页 = 0.1 元。按钮旁会实时算预计消耗。
 未连接采集服务时绝不填示例数据（2026-10-11 定下的规矩）。
 """
+import os
 import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
-                               QHeaderView, QHBoxLayout, QLabel, QMessageBox,
-                               QPlainTextEdit, QPushButton,
+                               QHeaderView, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QPlainTextEdit, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
 from ._base import connect_guarded
-from ._base import (StatusLine, Worker, append_log, confirm_destructive,
-                    connection_diagnosis, danger_button, fill_platform_box,
-                    form_row, guide_banner, log_panel, page_title, vertical_card)
+from ._base import (StatusLine, TwoColumn, Worker, append_log, cell_num,
+                    confirm_destructive, connection_diagnosis, danger_button,
+                    fill_platform_box, guide_banner, log_panel, notice_label,
+                    page_title, vertical_card)
 
 from justoneapi_collector import licensing
 from justoneapi_collector.comment_mining import (COMMENT_COLUMNS,
@@ -37,6 +39,7 @@ from justoneapi_collector.comment_mining import (COMMENT_COLUMNS,
 #   页面一打开就 NameError（按 pyflakes 的 undefined name 定位）。
 from gui_qt.widgets.kit import DisclosurePanel
 from gui_qt.widgets.progress import FlowProgressBar
+from gui_qt.widgets.stat import BigNumber, _fmt_num
 from ._base import require_feature
 
 
@@ -48,8 +51,10 @@ class CommentPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
+        self._mode = "light"          # KPI 卡自己画边框，要跟着主题换色
         self._stop = False
         self._worker = None
+        self._kpi_timer = None
         self._build_ui()
         if self.ctx.demo:
             self._warn_not_connected(silent=True)
@@ -70,32 +75,79 @@ class CommentPage(QWidget):
 
     # ------------------------------------------------------------ 界面
     def apply_theme(self, mode: str):
-        """折叠面板是自绘的（QSS 管不到），切主题必须转交。
+        """折叠面板与 KPI 卡都是自绘的（QSS 管不到），切主题必须转交。
 
         ★ 主窗口 _refresh_guide_banners 会遍历各页调 apply_theme；页面没有这个
           方法时，深色下这两块会孤零零留在浅色配色上 —— 下载页踩过同一个坑。
         """
+        self._mode = mode
+        for w in getattr(self, "_kpis", []):
+            w.apply_theme(mode)
         for w in (getattr(self, "adv", None), getattr(self, "log_box", None)):
             if w is not None:
                 w.apply_theme(mode)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("评论区截流"))
-        root.addWidget(guide_banner("评论区截流", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("评论区截流")
+        self._head.add_action(guide_banner("评论区截流", self))
+        root.addWidget(self._head)
 
-        # ---------------- 输入 ----------------
-        top, tl = vertical_card("对标视频（支持多个，一行一个）", self)
-        r0 = QHBoxLayout()
-        r0.setSpacing(10)
-        lab = QLabel("视频链接")
-        lab.setMinimumWidth(96)
-        lab.setStyleSheet("color:#374151;")
-        r0.addWidget(lab, 0, Qt.AlignmentFlag.AlignTop)
-        box = QVBoxLayout()
-        box.setSpacing(4)
+        # ---- KPI 四卡：数字全部从结果表现算，没结果就是「—」 --------------
+        krow = QHBoxLayout()
+        krow.setSpacing(16)
+        self.k_rows = BigNumber("意向评论", "—", "条", "命中意图词、已去重",
+                                mode=self._mode, size=25, boxed=True)
+        self.k_users = BigNumber("意向用户", "—", "人", "按昵称去重",
+                                 mode=self._mode, size=25, boxed=True)
+        self.k_videos = BigNumber("覆盖视频", "—", "个", "抓到意向评论的作品",
+                                  mode=self._mode, size=25, boxed=True)
+        self.k_likes = BigNumber("最高点赞", "—", "", "单条意向评论",
+                                 mode=self._mode, size=25, boxed=True)
+        self._kpis = [self.k_rows, self.k_users, self.k_videos, self.k_likes]
+        for w in self._kpis:
+            krow.addWidget(w, 1)
+        root.addLayout(krow)
+
+        # ---- 两列：抓取条件 | 说明·口径 -----------------------------------
+        cond, cl = vertical_card("抓取条件", self)
+        cond.set_hint("粘链接 → 选页数 → 开始截流")
+
+        r1 = QHBoxLayout()
+        r1.setSpacing(10)
+        plat_lab = QLabel("平台")
+        plat_lab.setObjectName("Caption")
+        r1.addWidget(plat_lab)
+        self.platform = QComboBox()
+        # ★ 下拉显示中文，真值挂 itemData（见 _base.fill_platform_box 的说明）
+        fill_platform_box(self.platform)
+        r1.addWidget(self.platform)
+        pages_lab = QLabel("抓取页数")
+        pages_lab.setObjectName("Caption")
+        r1.addWidget(pages_lab)
+        self.pages_box = QComboBox()
+        self.pages_box.addItems(list(PAGE_PLANS.keys()))
+        # 默认「快速」：体验版一天只有 10 次额度，默认开 3 页会把额度一次吃光
+        self.pages_box.setCurrentIndex(0)
+        self.pages_box.setFixedWidth(240)
+        r1.addWidget(self.pages_box)
+        r1.addStretch()
+        cl.addLayout(r1)
+
+        # 额度预估紧贴页数下面 —— 它算的是「平台 × 页数 × 视频数」，
+        # 跟上面两个下拉框是同一屏决策，离得越近越好。
+        self.quota_hint = QLabel("")
+        self.quota_hint.setObjectName("Caption")
+        self.quota_hint.setWordWrap(True)
+        cl.addWidget(self.quota_hint)
+
+        link_lab = QLabel("对标视频（一行一个，也支持逗号分隔）")
+        link_lab.setObjectName("Caption")
+        cl.addWidget(link_lab)
         self.links = QPlainTextEdit()
         self.links.setFixedHeight(96)
         self.links.setTabChangesFocus(True)
@@ -103,53 +155,26 @@ class CommentPage(QWidget):
             "一行一个视频链接或作品ID（也支持逗号分隔），例如：\n"
             "https://www.douyin.com/video/7494166718776986914\n"
             "https://v.douyin.com/xxxxxx/")
-        box.addWidget(self.links)
+        cl.addWidget(self.links)
         # ★ 2026-10-26 改版：「导入 Excel」原来单独占一整行，只为挂一颗按钮。
         #   现在与「已识别 N 个视频」同一行 —— 两者本来就是同一件事的两端
         #   （读进来 / 读到了几个），分两行反而让客户以为它们是两码事。
         under = QHBoxLayout()
         under.setSpacing(10)
-        self.import_btn = QPushButton("导入「关键词抓取」Excel")
-        self.import_btn.setToolTip("直接读取关键词抓取导出的 Excel 里的链接列，"
-                                   "不用手工复制粘贴")
+        self.import_btn = QPushButton("导入 Excel")
+        self.import_btn.setToolTip("读取 Excel / CSV / TXT 里的链接列，不用手工复制粘贴")
         connect_guarded(self.import_btn.clicked, lambda *_: self._import_excel(), on_error=lambda msg: self.status.setText(msg), label="import excel")
         under.addWidget(self.import_btn)
         self.id_count = QLabel("")
-        self.id_count.setStyleSheet("color:#6B7280;font-size:12px;")
+        self.id_count.setObjectName("Caption")
         under.addWidget(self.id_count)
         under.addStretch()
-        box.addLayout(under)
-        r0.addLayout(box, 1)
-        tl.addLayout(r0)
-        root.addWidget(top)
+        cl.addLayout(under)
 
-        # ---------------- 抓取设置 ----------------
-        mid, ml = vertical_card("抓取设置", self)
-        r1 = QHBoxLayout()
-        self.platform = QComboBox()
-        # ★ 下拉显示中文，真值挂 itemData（见 _base.fill_platform_box 的说明）
-        fill_platform_box(self.platform)
-        r1.addLayout(form_row("平台", self.platform))
-        self.pages_box = QComboBox()
-        self.pages_box.addItems(list(PAGE_PLANS.keys()))
-        # 默认「快速」：体验版一天只有 10 次额度，默认开 3 页会把额度一次吃光
-        self.pages_box.setCurrentIndex(0)
-        self.pages_box.setFixedWidth(240)
-        r1.addLayout(form_row("抓取页数", self.pages_box))
-        r1.addStretch()
-        # 额度预估挪到这一行右侧：它算的是「平台 × 页数 × 视频数」，跟这两个
-        # 下拉框是同一屏决策；原来挤在五颗按钮的末尾，离它要解释的参数最远。
-        self.quota_hint = QLabel("")
-        self.quota_hint.setObjectName("Caption")
-        r1.addWidget(self.quota_hint)
-        ml.addLayout(r1)
-
-        r2 = QHBoxLayout()
-        r2.setSpacing(10)
-        klab = QLabel("意图关键词")
-        klab.setMinimumWidth(96)
-        klab.setStyleSheet("color:#374151;")
-        r2.addWidget(klab, 0, Qt.AlignmentFlag.AlignTop)
+        # ★ 2026-10-26 改版：意图词 + 三个勾选项全是「可选微调」，原来平铺着
+        #   占了设置卡一半高度。第一次用的客户真正要做的只有三步：
+        #   粘链接 → 选页数 → 点开始。收进折叠区，标题里写清「默认用内置词库」，
+        #   让人放心不展开。
         kbox = QVBoxLayout()
         kbox.setSpacing(4)
         self.words = QPlainTextEdit()
@@ -165,7 +190,6 @@ class CommentPage(QWidget):
             f"内置 {len(DEFAULT_INTENT_WORDS)} 个词："
             + "、".join(DEFAULT_INTENT_WORDS[:12]) + "…")
         kbox.addWidget(self.use_default)
-        r2.addLayout(kbox, 1)
 
         r3 = QHBoxLayout()
         # 三个勾选项拉开 20px：默认间距下「排除视频作者本人」与「同一用户只留一条」
@@ -187,13 +211,9 @@ class CommentPage(QWidget):
         r3.addWidget(self.dedupe_chk)
         r3.addStretch()
 
-        # ★ 2026-10-26 改版：意图词 + 三个勾选项全是「可选微调」，原来平铺着
-        #   占了设置卡一半高度。第一次用的客户真正要做的只有三步：
-        #   粘链接 → 选页数 → 点开始。收进折叠区，标题里写清「默认用内置词库」，
-        #   让人放心不展开。
         self.adv = DisclosurePanel("意图关键词与抓取选项",
                                    meta="可选 · 默认用内置词库",
-                                   mode="light", parent=self)
+                                   mode=self._mode, parent=self)
         # ★ 展开区内部必须自己包一层带间距的容器：DisclosurePanel 的
         #   body_layout 是 spacing=0 的（它只想贴紧标题），直接 add_layout 两次，
         #   「同时保留内置词库」的勾选框会和下面那排三个勾选框叠在一起（实测截图上
@@ -202,10 +222,10 @@ class CommentPage(QWidget):
         av = QVBoxLayout(adv_body)
         av.setContentsMargins(0, 6, 0, 4)
         av.setSpacing(10)
-        av.addLayout(r2)
+        av.addLayout(kbox)
         av.addLayout(r3)
         self.adv.add_widget(adv_body)
-        ml.addWidget(self.adv)
+        cl.addWidget(self.adv)
 
         # 动作行只留「开始 / 停止」（2026-10-26）。
         # 导出 / 复制 / 清空 三颗挪到结果卡头部 —— 它们作用于结果表，留在页面
@@ -215,51 +235,148 @@ class CommentPage(QWidget):
         connect_guarded(self.run_btn.clicked, lambda *_: self._run(), on_error=lambda msg: self.status.setText(msg), label="run")
         self.stop_btn = QPushButton("停止"); self.stop_btn.setEnabled(False)
         connect_guarded(self.stop_btn.clicked, lambda *_: self._stop_run(), on_error=lambda msg: self.status.setText(msg), label="stop run")
-        self.export_btn = QPushButton("导出Excel"); self.export_btn.setEnabled(False)
-        connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self.status.setText(msg), label="export")
-        self.copy_btn = QPushButton("复制抖音号"); self.copy_btn.setEnabled(False)
-        connect_guarded(self.copy_btn.clicked, lambda *_: self._copy_ids(), on_error=lambda msg: self.status.setText(msg), label="copy ids")
-        self.clear_btn = danger_button("清空结果"); self.clear_btn.setEnabled(False)
-        connect_guarded(self.clear_btn.clicked, lambda *_: self._clear(), on_error=lambda msg: self.status.setText(msg), label="clear")
 
         r4 = QHBoxLayout()
         r4.setSpacing(8)
         r4.addWidget(self.run_btn)
         r4.addWidget(self.stop_btn)
         r4.addStretch()
-        ml.addLayout(r4)
-        root.addWidget(mid)
+        cl.addLayout(r4)
 
-        # ★ v1.14.4：进度条与状态上移到结果卡之前（原来在表格和日志下方，
-        #   页面一长就被顶出视口，采集时看不到走到哪了）。
+        # ★ v1.14.4：进度条与状态原来在表格和日志下方，页面一长就被顶出视口，
+        #   采集时看不到走到哪了。进度条现在跟着「开始截流」放在同一张卡里。
         self.progress = FlowProgressBar(); self.progress.setValue(0)
-        root.addWidget(self.progress)
-        self.status = StatusLine("就绪")
+        cl.addWidget(self.progress)
+        cl.addStretch(1)
+
+        # 右卡：口径说明（不重复 KPI，只解释「一条评论怎么算意向」）
+        info, il = vertical_card("说明 · 口径", self)
+        info.set_hint("一条评论怎么算「意向」")
+        intro = QLabel("只保留命中意图词的评论，按点赞从高到低排 —— 想买、问价、"
+                       "求链接、要私信的人都在这张表里。")
+        intro.setObjectName("Body")
+        intro.setWordWrap(True)
+        il.addWidget(intro)
+        for line in ("每页约 20 条评论；抓取页数越多覆盖越全，消耗也按页计。",
+                     "勾了「同一用户只留一条」时，同一人保留点赞最高的那条。",
+                     "意向词留空 = 用内置词库；填了就按你填的词筛。"):
+            lab = QLabel("· " + line)
+            lab.setObjectName("Caption")
+            lab.setWordWrap(True)
+            il.addWidget(lab)
+        il.addWidget(notice_label(
+            "成本口径：评论接口按次计费，视频数 × 页数就是预计调用次数，"
+            "上面卡里的「预计消耗」会实时算给你看。", "info"))
+        il.addStretch(1)
+
+        root.addWidget(TwoColumn([(cond, 0, 0, 1), (info, 0, 1, 1)]))
+
+        # ---------------- 结果 ----------------
+        res, rl = vertical_card("意向评论（按点赞从高到低）", self)
+        # 导出 / 复制 / 清空 作用于结果表，所以挂在卡头右侧（2026-10-26）。
+        self.export_btn = QPushButton("导出Excel"); self.export_btn.setEnabled(False)
+        connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self.status.setText(msg), label="export")
+        res.add_head(self.export_btn)
+        self.copy_btn = QPushButton("复制抖音号"); self.copy_btn.setEnabled(False)
+        connect_guarded(self.copy_btn.clicked, lambda *_: self._copy_ids(), on_error=lambda msg: self.status.setText(msg), label="copy ids")
+        res.add_head(self.copy_btn)
+        self.clear_btn = danger_button("清空结果"); self.clear_btn.setEnabled(False)
+        connect_guarded(self.clear_btn.clicked, lambda *_: self._clear(), on_error=lambda msg: self.status.setText(msg), label="clear")
+        res.add_head(self.clear_btn)
+
+        # ★ 2026-12-04：导出目录不再靠每次另存为去找，页面上直接给一行。
+        er = QHBoxLayout()
+        er.setSpacing(8)
+        _dir_lab = QLabel("导出到")
+        _dir_lab.setObjectName("Caption")
+        er.addWidget(_dir_lab)
+        self.export_dir = QLineEdit(self._export_dir())
+        self.export_dir.setToolTip("意向客户 Excel 的默认文件夹，可点「浏览...」更换")
+        er.addWidget(self.export_dir, 1)
+        _browse = QPushButton("浏览...")
+        _browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        connect_guarded(_browse.clicked, lambda *_: self._choose_export_dir(),
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="choose export dir")
+        er.addWidget(_browse)
+        rl.addLayout(er)
+
+        cols = list(COMMENT_COLUMNS)
+        self.table = QTableWidget(0, len(cols))
+        self.table.setHorizontalHeaderLabels(cols)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # 「评论内容」吃掉剩下的横向空间：全表只有这一列会写长句。
+        hdr.setSectionResizeMode(COMMENT_COLUMNS.index("评论内容"),
+                                 QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(240)
+        rl.addWidget(self.table, 1)
+        root.addWidget(res, 1)
+
+        # ★ 2026-12-01：默认空文本 —— 「就绪」在页脚是一句没有信息量的噪声
+        self.status = StatusLine("")
         self.status.mark("idle")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
 
-        # ---------------- 结果 ----------------
-        res, rl = vertical_card("意向评论（按点赞从高到低）", self)
-        cols = list(COMMENT_COLUMNS)
-        self.table = QTableWidget(0, len(cols))
-        self.table.setHorizontalHeaderLabels(cols)
-        self.table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(3, 220)     # 评论内容
-        self.table.setColumnWidth(2, 120)     # 抖音号
-        rl.addWidget(self.table, 1)
-        root.addWidget(res, 1)
-
         self.log = log_panel()
-        root.addWidget(self.log, 1)
+        self.log.setFixedHeight(84)
+        root.addWidget(self.log)
 
         for box in (self.platform, self.pages_box):
             box.currentTextChanged.connect(lambda _t="": self._refresh_quota_hint())
         self.links.textChanged.connect(lambda: self._refresh_quota_hint())
         self.words.textChanged.connect(lambda: self._refresh_quota_hint())
         self._refresh_quota_hint()
+
+        # KPI 跟着结果表走：行数增减与逐格填数都只触发一次 0ms 刷新，
+        # 免得几百行 × 12 列逐格重算把界面拖慢。
+        model = self.table.model()
+        for sig in (model.rowsInserted, model.rowsRemoved, model.dataChanged):
+            sig.connect(lambda *_: self._schedule_kpi_refresh())
+        self._refresh_kpis()
+
+    # ------------------------------------------------------------ 指标
+    def _schedule_kpi_refresh(self):
+        """把一串表格变更合并成一次刷新（0ms 单次定时器）。"""
+        if self._kpi_timer is None:
+            self._kpi_timer = QTimer(self)
+            self._kpi_timer.setSingleShot(True)
+            self._kpi_timer.timeout.connect(self._refresh_kpis)
+        self._kpi_timer.start(0)
+
+    def _refresh_kpis(self):
+        """四枚 KPI 全部从结果表现算；没有结果就显示「—」，不编数。"""
+        t = getattr(self, "table", None)
+        n = t.rowCount() if t is not None else 0
+        if not n:
+            for w in getattr(self, "_kpis", []):
+                w.set_value("—")
+            return
+
+        def cell(r, c):
+            it = t.item(r, c)
+            return it.text().strip() if it is not None else ""
+
+        c_user = COMMENT_COLUMNS.index("用户昵称")
+        c_video = COMMENT_COLUMNS.index("来源视频")
+        c_like = COMMENT_COLUMNS.index("点赞")
+        users, videos, likes = set(), set(), []
+        for r in range(n):
+            u = cell(r, c_user)
+            if u:
+                users.add(u)
+            v = cell(r, c_video)
+            if v:
+                videos.add(v)
+            d = cell_num(cell(r, c_like))
+            if d > 0:
+                likes.append(d)
+
+        self.k_rows.set_value(str(n), "条")
+        self.k_users.set_value(str(len(users)) if users else "—", "人")
+        self.k_videos.set_value(str(len(videos)) if videos else "—", "个")
+        self.k_likes.set_value(_fmt_num(max(likes)) if likes else "—")
 
     # ------------------------------------------------------------ 输入解析
     def _post_ids(self) -> list[str]:
@@ -283,7 +400,7 @@ class CommentPage(QWidget):
 
     def _import_excel(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择关键词抓取导出的 Excel",
+            self, "选择要导入的表格",
             "", "表格文件 (*.xlsx *.xlsm *.csv *.txt)")
         if not path:
             return
@@ -328,7 +445,7 @@ class CommentPage(QWidget):
             q = None
         suffix = "（含子评论粗估）" if self.reply_chk.isChecked() else ""
         if q and q.get("unlimited"):
-            self.quota_hint.setText(f"预计消耗 {total} 次调用{suffix}（不限量）")
+            self.quota_hint.setText(f"预计消耗 {total} 次调用{suffix}（∞ 不限量）")
             self.quota_hint.setStyleSheet("color:#6B7280;font-size:12px;")
         elif q and q.get("limit", 0) > 0:
             left = q.get("remaining", 0)
@@ -486,13 +603,42 @@ class CommentPage(QWidget):
         QMessageBox.warning(self, title, detail)
 
     # ------------------------------------------------------------ 结果操作
+    def _export_dir(self) -> str:
+        """导出默认文件夹：页面输入框 > 配置 > D:\\流量捕手\\客户。"""
+        if hasattr(self, "export_dir"):
+            d = self.export_dir.text().strip()
+            if d:
+                return d
+        d = ""
+        if self.ctx is not None:
+            d = str(self.ctx.settings.get("comment_save_dir") or "").strip()
+        return d or "D:\\流量捕手\\客户"
+
+    def _remember_export_dir(self, d: str):
+        self.export_dir.setText(d)
+        if self.ctx is not None:
+            self.ctx.settings["comment_save_dir"] = d
+            self.ctx.save_settings()
+
+    def _choose_export_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "选择导出目录", self._export_dir())
+        if d:
+            self._remember_export_dir(d)
+
     def _export(self):
         if self.table.rowCount() == 0:
             self.status.setText("暂无数据可导出")
             return
         default_name = "评论区意向客户.xlsx"
+        d = self._export_dir()
+        start = default_name
+        try:
+            os.makedirs(d, exist_ok=True)
+            start = os.path.join(d, default_name)
+        except OSError:
+            pass
         path, _ = QFileDialog.getSaveFileName(self, "导出意向客户",
-                                             default_name, "Excel (*.xlsx)")
+                                             start, "Excel (*.xlsx)")
         if not path:
             return
         try:
@@ -504,6 +650,7 @@ class CommentPage(QWidget):
                 ws.append([self.table.item(r, c).text() if self.table.item(r, c) else ""
                            for c in range(len(cols))])
             wb.save(path)
+            self._remember_export_dir(os.path.dirname(path))
             self.status.setText(
                 f"已导出 {self.table.rowCount()} 个意向客户：{path}")
         except Exception as e:                                   # noqa: BLE001

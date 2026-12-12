@@ -8,6 +8,14 @@ from PySide6.QtWidgets import QApplication, QWidget
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _STYLES_DIR = os.path.join(_HERE, "styles")
 
+# ★ 2026-11-30：界面字族改成系统无衬线之后，离屏（QT_QPA_PLATFORM=offscreen）
+#   环境默认**不加载**系统字体 —— 中文会整片画不出来，门禁里"标题可读"就
+#   出现假失败。这里在 QApplication 构造之前补上字体目录（真机 windows
+#   平台会忽略这个变量，不受影响）。
+os.environ.setdefault(
+    "QT_QPA_FONTDIR",
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+
 _DARK = "dark.qss"
 _LIGHT = "light.qss"
 
@@ -30,29 +38,42 @@ _LIGHT = "light.qss"
 # 浅色主题结构色用墨、能量色用柠檬；深色主题反过来让大面积用柠檬（深底上
 # 柠檬是唯一的亮色，识别度最高）—— 两套主题都能保证选中态一眼可见。
 # ---------------------------------------------------------------------------
-BRAND_INK = "#0B0E14"
-BRAND_ACID = "#C8F751"
-# ★ v2（2026-11-16）：浅色主题的能量色单独调深一档。
-#   白底上 #C8F751 太亮、描边和 hover 都发虚；#C4F13E 更实。
-#   深色主题与官网仍用 BRAND_ACID，两者不可互串。
-BRAND_ACID_LIGHT = "#C4F13E"
+BRAND_INK = "#0A0B0E"
+BRAND_ACID = "#FF6A3D"
+# 浅色主题的能量色单独调深一档：白底上 #FF6A3D 做描边/小字偏飘，
+# #E8501F 更实，仍属同一支橙色。
+BRAND_ACID_LIGHT = "#E8501F"
 
 _ACCENT_BY_MODE = {
-    "light": BRAND_INK,
+    "light": BRAND_ACID_LIGHT,
     "dark": BRAND_ACID,
 }
 
-# 导航项（未选中）的图标/文字色：墨系里偏冷的中性灰，不用纯灰（更耐看）
+# ---------------------------------------------------------------------------
+# 状态色四档（2026-12-06）
+#
+# 为什么集中在这里：以前每个页面各自写死颜色，同一个「进行中」在下载页是琥珀、
+# 在别处又是蓝色，客户跨页面看会以为状态含义不同。现在统一成一套语义色：
+#   wait 待处理 = 中性灰（不抢眼，也不暗示失败）
+#   run  进行中 = 品牌橙（跟进度条同一支能量色，一眼知道「在跑」）
+#   done 完成   = 青绿（不是荧光绿，白底/深底都稳）
+#   fail 失败   = 红（唯一允许的告警色）
+# ---------------------------------------------------------------------------
+STAGE_WAIT = "#8A8F98"
+STAGE_RUN = BRAND_ACID
+STAGE_DONE = "#2AA775"
+STAGE_FAIL = "#D93F3F"
+
+# 导航项（未选中）的图标/文字色：中性灰，不用纯灰（更耐看）
 _NAV_TEXT_BY_MODE = {
-    "light": "#566070",
-    "dark": "#9AA4B2",
+    "light": "#4B5563",
+    "dark": "#A4ACBC",
 }
 
-# 导航选中项背景色（= 上面的 accent），图标色要跟背景反着来
-# 2026-10-17 二次改版：选中态从「实心块」改成「淡填充 + 指示条」，
-# 所以图标色不再需要反白/反黑，直接跟结构色走（浅色墨、深色柠檬）。
+# 导航选中项：设计稿是「橙色淡填充 + 橙描边 + 暖白文字」，
+# 所以图标直接用能量色，不再需要反白/反黑。
 _NAV_ACTIVE_ICON_BY_MODE = {
-    "light": "#0B0E14",
+    "light": "#E8501F",
     "dark": BRAND_ACID,
 }
 
@@ -98,7 +119,7 @@ def _resolve_stylesheet(filename):
 
 # QSS 全部缺失时的最小兜底样式：宁可界面朴素，也不要启动崩溃
 _FALLBACK_QSS = """
-QWidget { font-family: "__APP_FONT__"; font-size: 10pt; }
+QWidget { font-family: "__APP_FONT__"; font-size: 13px; }
 QPushButton#NavItem { padding: 8px 12px; border: none; border-radius: 8px; }
 """
 
@@ -119,16 +140,14 @@ def _resolve_asset_url(filename: str) -> str:
     return ""
 
 
-APP_FONT_FAMILY = "TrafficCatcher Sans"
+# ★ 2026-11-30：界面字族回到系统无衬线（设计稿 app.css 的 --sans：
+#   -apple-system / Segoe UI / PingFang SC / Microsoft YaHei）。
+#   内嵌的 TrafficSans 是圆体，和设计稿的「工具软件」气质不符 ——
+#   中文界面上雅黑的可读性也更好，且少 5MB 打包体积。
+APP_FONT_FAMILY = "Microsoft YaHei UI"
 _FALLBACK_FONT_FAMILY = "Microsoft YaHei UI"
-# 由 tools/build_app_font.py 生成；加载不到就回退系统雅黑（不抛、不白屏）
-# 2026-10-17 四次改版：源字体换成 Zen Maru Gothic SC（圆体），三档
-# Regular/Medium/Bold 对应 400/500/700。标题走 700（圆体的 Bold 本来就轻），
-# 正文 400，深色下次级强调用 500。
-_APP_FONT_FILES = ("fonts/TrafficSans-Regular.ttf",
-                   "fonts/TrafficSans-Medium.ttf",
-                   "fonts/TrafficSans-Semibold.ttf",
-                   "fonts/TrafficSans-Bold.ttf")
+# 保留字体加载链路（打包 spec 仍会带上 fonts/ 目录），但默认不启用。
+_APP_FONT_FILES = ()
 _app_font_ready = False
 
 # ---------------------------------------------------------------------------
@@ -148,10 +167,11 @@ _TRACKING = {
     "StatValue": -0.6,   # 大数字
     "MetricValue": -0.6,
     "NavBrand": 0.2,
-    # ★ 2026-10-18：删掉了原来的 "SectionLabel": +0.6。
-    #   「小号 + 拉开字距」就是 tasteskill 点名的 tiny tracked caps ——
-    #   生成式页面最爱用的装饰，高分站 16%、低分站 57%。分区标题回到
-    #   正常小号正常字距，靠字重与色阶跟正文区分（见 QSS 里的注释）。
+    # ★ 2026-11-30：设计稿的分组标题是 10.5px 大写 + 2px 字距（--nav-label），
+    #   小节标题是 13px + 1.6px 字距。QSS 没有 letter-spacing，只能靠 QFont 补。
+    "NavRoot": 2.0,
+    "NavGroupTitle": 2.0,
+    "SectionLabel": 1.6,
 }
 
 # 需要「表格数字」的控件（objectName）：数字滚动 / 实时刷新时，每一位宽度
@@ -354,12 +374,12 @@ _SS_APPLIED = "_theme_applied_ss"
 
 # 文字色：浅色值 → 深色值（成对可逆，别只放单向，否则切回浅色会残留深色）
 _TEXT_SWAP = {
-    "#111827": "#F9FAFB",     # 主标题（近黑 → 近白）
-    "#1f2937": "#E5E7EB",     # 正文
-    "#374151": "#D1D5DB",     # 正文次强
-    "#4b5563": "#9CA3AF",
-    "#6b7280": "#9CA3AF",     # 次要说明（全软件出现最多的一档）
-    "#9ca3af": "#6B7280",     # 更次要：深色下"更淡"= 更接近背景
+    "#111827": "#E9ECF2",     # 主标题（近黑 → 近白）
+    "#1f2937": "#DCE1EA",     # 正文
+    "#374151": "#C9D0DC",     # 正文次强
+    "#4b5563": "#A4ACBC",
+    "#6b7280": "#A4ACBC",     # 次要说明（全软件出现最多的一档）
+    "#9ca3af": "#7A8395",     # 更次要：深色下"更淡"= 更接近背景
     "#9d174d": "#F472B6",
     "#1565c0": "#60A5FA",
     "#2e7d32": "#34D399",     # 成功绿：深底上必须提亮，否则糊成一片
@@ -369,21 +389,21 @@ _TEXT_SWAP = {
     "#b45309": "#FBBF24",     # 警告黄
     "#ef6c00": "#FB923C",     # 试用橙（深底上提亮，避免发暗）
     # —— 品牌改版后新增的字面色（2026-10-17）——
-    "#0b0e14": "#F2F4F8",     # 墨：做标题/正文时深底要反白
-    "#5b6472": "#9AA4B2",     # 中性次要
-    "#8b93a1": "#6B7480",     # 中性弱化
-    "#c8f751": "#C8F751",     # 柠檬：本身就是亮色，两套主题通用
+    "#0b0e14": "#E9ECF2",     # 墨：做标题/正文时深底要反白
+    "#5b6472": "#A4ACBC",     # 中性次要
+    "#8b93a1": "#7A8395",     # 中性弱化
+    "#c8f751": "#FF6A3D",     # 柠檬键位现在是橙：两套主题共用同一支能量色
     # —— v2 浅色色板新增的字面色（2026-11-16）——
     # 内联样式由 stat.py 的 palette() 生成（自绘组件不读 QSS），切深色时
     # 也必须能反白。漏掉任一条 = 深色下该处仍是浅色深字，整片看不见。
-    "#12161f": "#F2F4F8",     # 主文（近黑 → 近白）
-    "#566070": "#9AA4B2",     # 次级说明
-    "#98a1af": "#6B7480",     # 纯装饰弱化档
-    "#c4f13e": "#C8F751",     # 浅色柠檬 → 深色亮柠檬
-    "#b7e731": "#D9FA7F",     # 柠檬 hover
-    "#afdf2c": "#B4E243",     # 柠檬 pressed
-    "#18a05e": "#5EE39A",     # 成功绿
-    "#c98a12": "#F5C044",     # 警告黄
+    "#12161f": "#E9ECF2",     # 主文（近黑 → 近白）
+    "#566070": "#A4ACBC",     # 次级说明
+    "#98a1af": "#7A8395",     # 纯装饰弱化档
+    "#c4f13e": "#FF6A3D",     # 浅色能量色 → 深色能量色
+    "#b7e731": "#FF8A5F",     # 橙 hover
+    "#afdf2c": "#FF7A4F",     # 橙 pressed
+    "#18a05e": "#3DDC97",     # 成功绿
+    "#c98a12": "#F3C453",     # 警告黄
 }
 
 # 背景色：浅色值 → 深色值（只有内联写死的几处）
@@ -394,16 +414,16 @@ _BG_SWAP = {
     "#fef3c7": "#3A2E12",
     "#eef2ff": "#242A4A",
     # —— 品牌改版后新增 ——
-    # 墨做「按钮/标签底」时，深色主题下要换成柠檬（深底上唯一的亮色）
-    "#0b0e14": "#C8F751",
-    "#f1f3f5": "#10131A",
-    "#f2fcd9": "#1B2410",     # 柠檬提示条浅底 → 深柠檬底
-    "#f6f7f9": "#0B0E14",     # 页面底 → 官网 hero 同色
+    # 墨做「按钮/标签底」时，深色主题下要换成能量色
+    "#0b0e14": "#FF6A3D",
+    "#f1f3f5": "#0C0E12",
+    "#f2fcd9": "#2A1B16",     # 橙提示条浅底 → 深橙底
+    "#f6f7f9": "#0A0B0E",     # 页面底
     # —— v2 浅色色板新增 ——
-    "#f5f6f8": "#0B0E14",     # 新页面底
-    "#c4f13e": "#C8F751",     # 浅色柠檬底（按钮/徽标）→ 深色亮柠檬底
-    "#b7e731": "#D9FA7F",
-    "#afdf2c": "#B4E243",
+    "#f5f6f8": "#0A0B0E",     # 新页面底
+    "#c4f13e": "#FF6A3D",     # 浅色能量底（按钮/徽标）→ 深色能量底
+    "#b7e731": "#FF8A5F",
+    "#afdf2c": "#FF7A4F",
 }
 
 _COLOR_TOKEN = re.compile(r"(color|background)\s*:\s*(#[0-9A-Fa-f]{6})")

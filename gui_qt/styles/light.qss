@@ -6,8 +6,8 @@
    ★ 关键取舍：方案原型里弱化档 #98A1AF 也用来写说明文字，但它在白底上
      只有 2.8:1（WCAG AA 要 4.5:1）。Qt 落地时把「承载信息」的元信息
      （QLabel#Meta）单独拉深到 #6B7280（4.7:1），#98A1AF 只留给装饰。
-   ★ 浅色柠檬调深一档到 #C4F13E（白底上比 #C8F751 更实、hover/pressed
-     往下压）；深色主题仍用官网品牌色 #C8F751 —— 两套各自的能量色。
+   ★ 浅色柠檬调深一档到 #ff6a3d（白底上比 #ff6a3d 更实、hover/pressed
+     往下压）；深色主题仍用官网品牌色 #ff6a3d —— 两套各自的能量色。
 
    分工（这是整套改版最重要的一条纪律）：
      墨 #0B0E14 = 结构色｜标题、导航选中、焦点框、进度条、图表主线
@@ -25,15 +25,16 @@
 QWidget {
     background: #F5F6F8;
     color: #12161F;
+    /* ★ 正文基准 13px；字号五档铁律 12/13/16/20/26（见 dark.qss 同名说明） */
     font-size: 13px;
     /* ★ 2026-10-18：选区色（理由见 dark.qss 同名注释）。
        系统蓝的选区在一屏墨 + 柠檬里非常跳，客户拖选一段文字就会看到
        "这套界面不是一个人做的"。用柠檬的浅压版，柔但不跳。 */
-    selection-background-color: #DFF3A8;
+    selection-background-color: #ffd9cb;
     selection-color: #0B0E14;
 }
 QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser {
-    selection-background-color: #DFF3A8;
+    selection-background-color: #ffd9cb;
     selection-color: #0B0E14;
 }
 
@@ -117,10 +118,8 @@ QFrame#ContentArea {
 }
 
 /* ————————————————————————————————————————————————
-   字号六档（2026-10-17 改版）
-   改版前全文件只有 12/13/18 三档，最大最小差 1.5 倍 —— 卡片标题和正文一样大，
-   层级根本不存在，扫读全靠逐字看。现在拉到 11→28（2.5 倍）：
-     Meta 11 / Caption 12 / Body 13 / H2 15 / H1 20 / StatValue 28
+   ★ 字号五档铁律：只允许 12 / 13 / 16 / 20 / 26 px。
+     Meta 12 / Caption 12 / Body 13 / H2 16 / H1 20 / StatValue 26
    用法：QLabel 上 setObjectName("H2") 即可，不用再手写 font-size。
    ———————————————————————————————————————————————— */
 QLabel#H1 {
@@ -167,7 +166,7 @@ QLabel#Badge {
     font-size: 12px;
     font-weight: 600;
     color: #0B0E14;
-    background: #C4F13E;
+    background: #ff6a3d;
     border-radius: 4px;
     padding: 2px 6px;
 }
@@ -209,22 +208,22 @@ QPushButton:disabled {
 
 /* 主操作：柠檬底 + 墨字。每页通常只有一个，够抢眼也够克制 */
 QPushButton#Primary {
-    background: #C4F13E;
+    background: #ff6a3d;
     color: #0B0E14;
-    border: 1px solid #C4F13E;
+    border: 1px solid #ff6a3d;
     font-weight: 600;
 }
 QPushButton#Primary:focus {
     border: 1px solid #0B0E14;
 }
 QPushButton#Primary:hover {
-    background: #B7E731;
-    border: 1px solid #B7E731;
+    background: #ff8a5f;
+    border: 1px solid #ff8a5f;
     color: #0B0E14;
 }
 QPushButton#Primary:pressed {
-    background: #AFDF2C;
-    border: 1px solid #AFDF2C;
+    background: #ff7a4f;
+    border: 1px solid #ff7a4f;
 }
 QPushButton#Primary:disabled {
     /* 与深色同一个道理：禁用态退出品牌色，回到中性面（见 dark.qss 说明） */
@@ -352,7 +351,7 @@ QListWidget#CmdList::item {
     margin: 1px 0;
 }
 QListWidget#CmdList::item:selected {
-    background: #F2FCD9;
+    background: #fff0eb;
 }
 QLabel#CmdItemTitle {
     font-size: 13px;
@@ -406,13 +405,15 @@ QPushButton#NavItem:hover {
    能量色脱节。现在和深色主题统一成「柠檬竖条 + 淡柠檬底」——选中一眼可见，
    但仍然只是一层淡染，不会回到「整条荧光笔」的老问题。 */
 QPushButton#NavItem:checked {
-    background: #F2F7E3;
-    border-left: 3px solid #C4F13E;
+    background: #fff0eb;
+    /* ★ 2026-11-29：#ff6a3d 在白侧栏上的亮度差只有 48，指示条细看是"糊在
+       白底里"；压深一档到 #ef5525（亮度差 77）后 3px 竖条才立得住。 */
+    border-left: 3px solid #ef5525;
     color: #0B0E14;
     font-weight: 600;
 }
 QPushButton#NavItem:checked:hover {
-    background: #DFF3A8;
+    background: #ffd9cb;
     color: #0B0E14;
 }
 
@@ -436,7 +437,7 @@ QTableWidget {
     border: 1px solid #E5E7EB;
     border-radius: 8px;
     gridline-color: #EDEFF3;
-    selection-background-color: #F2FCD9;
+    selection-background-color: #fff0eb;
 }
 QHeaderView::section {
     background: #F1F3F5;
@@ -514,11 +515,11 @@ QComboBox QAbstractItemView::item {
     color: #12161F;
 }
 QComboBox QAbstractItemView::item:hover {
-    background: #F2FCD9;
+    background: #fff0eb;
     color: #0B0E14;
 }
 QComboBox QAbstractItemView::item:selected {
-    background: #F2FCD9;
+    background: #fff0eb;
     color: #0B0E14;
 }
 
@@ -634,7 +635,7 @@ QMenu::item {
     font-size: 13px;
 }
 QMenu::item:selected {
-    background: #F2FCD9;
+    background: #fff0eb;
     color: #0B0E14;
 }
 QMenu::item:disabled {
@@ -701,7 +702,7 @@ QListWidget::item:hover {
     background: #F1F3F5;
 }
 QListWidget::item:selected {
-    background: #F2FCD9;
+    background: #fff0eb;
     color: #0B0E14;
 }
 
@@ -769,7 +770,7 @@ QFrame#EmptyHint {
     border: none;
 }
 QLabel#EmptyGlyph {
-    background: #F2FCD9;
+    background: #fff0eb;
     border-radius: 20px;
 }
 QLabel#EmptyTitle {
@@ -806,7 +807,7 @@ QFrame#AlertBar[level="danger"] {
     border: 1px solid #FECACA;
 }
 QFrame#AlertBar[level="info"] {
-    background: #F2FCD9;
+    background: #fff0eb;
     border: 1px solid #DCF3A0;
 }
 QLabel#AlertTitle {
@@ -863,6 +864,9 @@ QPushButton#Danger:disabled {
 
 /* —— 「使用教程」对话框 —— */
 QDialog#GuideDialog {
+    background: #F5F6F8;
+}
+QDialog#PromptDialog {
     background: #F5F6F8;
 }
 QLabel#TutorialTitle {
@@ -949,8 +953,8 @@ QLabel#StatusPill {
     border: 1px solid transparent;
 }
 QLabel#StatusPill[tone="ok"]   { background: #EAF7F1; color: #18A05E; }
-QLabel#StatusPill[tone="acid"] { background: #F2F7E3; color: #4F6800; }
+QLabel#StatusPill[tone="acid"] { background: #fff0eb; color: #4F6800; }
 QLabel#StatusPill[tone="warn"] { background: #FFF6E5; color: #A9760A; }
 QLabel#StatusPill[tone="bad"]  { background: #FDECEC; color: #C42B2B; }
-QTableWidget::item:hover:!selected { background: #F2F7E3; }
-QTreeWidget::item:hover:!selected  { background: #F2F7E3; }
+QTableWidget::item:hover:!selected { background: #fff0eb; }
+QTreeWidget::item:hover:!selected  { background: #fff0eb; }

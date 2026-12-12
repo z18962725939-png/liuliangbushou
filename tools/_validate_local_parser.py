@@ -206,5 +206,47 @@ _start_src = ast.get_source_segment(lp_src, _start_fn) or "" if _start_fn else "
 check("英文目录防护在启动前", "_is_ascii_path(root)" in _start_src and
       _start_src.find("_is_ascii_path(root)") < _start_src.find("subprocess.Popen"))
 
+print("\n== 8. 远程运营 SaaS / 服务 Key（API_ONLY=false） ==")
+lp3 = read("justoneapi_collector/local_media_parser.py")
+lp3_code = code_only(lp3)
+lp3_lits = literal_strings(lp3)
+check("本机/远程模式判定函数存在",
+      "def is_local" in lp3_code and "def mode_label" in lp3_code)
+check("两种模式字面量齐备",
+      any("127.0.0.1" in v for v in lp3_lits) and
+      any("localhost" in v for v in lp3_lits))
+_h3 = find_func(lp3, "health")
+_h3_src = ast.get_source_segment(lp3, _h3) or "" if _h3 else ""
+check("health 不再拒绝远程地址",
+      "本机解析引擎只接受" not in _h3_src and
+      "127.0.0.1 / localhost" not in _h3_src and bool(_h3_src))
+check("health 对远程放宽超时", "8.0" in _h3_src)
+check("health 带 Bearer 鉴权头", "Bearer" in _h3_src and "Authorization" in _h3_src)
+check("health 只收 http(s) 合法地址", "https?://" in _h3_src)
+check("远程地址走系统代理而非强制直连", "build_opener()" in lp3)
+# ★ 2026-12-03：parse 拆成「表 parse（取链接 + 红果兜底）」与
+#   「_parse_service（真正发 HTTP）」，鉴权头与 HTTPError 处理都搬到了后者。
+_p3 = find_func(lp3, "_parse_service") or find_func(lp3, "parse")
+_p3_src = ast.get_source_segment(lp3, _p3) or "" if _p3 else ""
+check("parse 带 Bearer 鉴权头", "Bearer" in _p3_src)
+check("HTTPError 读取响应体 error_code",
+      "e.read()" in _p3_src and "error_code" in _p3_src)
+for _c in ("API_KEY_REQUIRED", "INVALID_API_KEY", "API_KEY_DISABLED",
+           "INSUFFICIENT_CREDITS", "ACCOUNT_EXPIRED"):
+    check(f"SaaS 错误码中文兜底 {_c}", _c in lp._ERROR_HINT and
+          any(k in lp._ERROR_HINT[_c]
+              for k in ("服务 Key", "额度", "到期", "停用")))
+sp3 = read("gui_qt/pages/settings_page.py")
+check("设置页说明两种模式", "作者解析服务" in sp3 and
+      "不用给第三方 API 充值" in sp3)
+check("远程模式拦截本机部署/启停", "not lmp.is_local(url)" in sp3)
+check("远程模式提示「本机无需部署」", "本机无需部署" in sp3)
+check("默认仍是本机免鉴权（不强制客户连远程）",
+      bool(defaults) and defaults.get("local_parser_enabled") is False and
+      defaults.get("local_parser_api_key") == "" and
+      "127.0.0.1" in str(defaults.get("local_parser_base_url", "")))
+check("服务 Key 不落日志/不回传", "diag_endpoint" not in lp3_code and
+      "print(key" not in lp3_code)
+
 print(f"\n结果：{PASS} 通过 / {FAIL} 失败")
 sys.exit(1 if FAIL else 0)

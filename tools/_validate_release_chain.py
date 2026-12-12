@@ -77,10 +77,12 @@ check("snapshot_sources()" in main_src and main_src.find("snapshot_sources()")
       < main_src.find("save_state({"),
       "字节备份排在状态落盘之前")
 
-# 中止判据不许被改动误删：实际 56 个（2026-11-28 微信二维码门禁 +1 后贴紧实际值），
-# 下限直接钉 56，删掉任意一条都会当场报红，不再留十几条的宽松余量。
+# 中止判据不许被改动误删：实际 48 个（2026-11-30 下线 8 条针对已删页面的门禁
+# —— 转录目录/转录 UI/短剧热榜/公开热榜/okdata/微信聊天/公众号/小红书 ——
+# 以及只查转写页的 _probe_transcribe_stop 探针，共 9 条之后贴紧实际值），
+# 下限直接钉 48，删掉任意一条都会当场报红，不再留宽松余量。
 n_abort = len(re.findall(r'print\("\[中止\]', src))
-check(n_abort >= 56, f"中止判据未减少（{n_abort} 个，基线 56）")
+check(n_abort >= 48, f"中止判据未减少（{n_abort} 个，基线 48）")
 
 # 状态文件必须落在已被 gitignore 的目录，公开仓看不到运行时状态
 check('INSTALLER_OUT / ".release_state.json"' in src,

@@ -27,10 +27,13 @@ class BatchPage(QWidget):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("批量采集"))
-        root.addWidget(guide_banner("批量采集", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("批量采集")
+        self._head.add_action(guide_banner("批量采集", self))
+        root.addWidget(self._head)
 
         # ★ 2026-10-26 改版（客户反馈「一屏全是按钮，不知道该先点哪个」）
         #   原来这里是两排共 9 颗按钮平铺：新建/取接口/示例/加载/保存

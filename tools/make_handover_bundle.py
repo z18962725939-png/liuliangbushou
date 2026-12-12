@@ -388,12 +388,11 @@ python tools/release_all.py --dry-run
 | 功能位同步（导航↔FEATURES↔门禁↔发卡） | `python tools/_validate_feature_sync.py` |
 | 老客户权益不被收回 | `python tools/_validate_feature_gate.py` |
 | 授权诊断文案 | `python tools/_validate_license_diag.py` |
-| GEO 引擎 | `python tools/_validate_geo.py` |
+| 页面注册表一致性 | `python tools/_validate_page_registry.py` |
 | 文案仿写 | `python tools/_validate_script_rewriter.py` |
 | 链接→文案提取 | `python tools/_validate_video_script.py` |
 | 页面高度 | `QT_QPA_PLATFORM=offscreen python tools/_probe_pages_height.py` |
 | 界面冒烟 | `QT_QPA_PLATFORM=offscreen python gui_qt/_smoke.py` |
-| GEO 模型名真机探测 | `python tools/_probe_geo_models.py` |
 
 真机探针（`_probe_*.py`）会真实联网 / 调 API，跑之前确认 Key 在
 `%APPDATA%/TrafficCatcher/config.json`。

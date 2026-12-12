@@ -3,13 +3,15 @@
 功能：设备选择 + 显卡检测 + 引擎一键安装 + 模型下载/导入、待转文件列表、
 输出目录、开始/停止转写（后台）、运行日志与进度。业务逻辑复用 transcribe 模块。
 """
+import os
 import sys
 from pathlib import Path
 
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox,
-                               QComboBox, QFileDialog, QFrame, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QComboBox, QDialog, QFileDialog, QFrame,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QPushButton, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 from PySide6.QtGui import QBrush, QColor, QDesktopServices
 
 # ★ 2026-10-31 重建补回：分档切换控件（Segmented）的 import 在源码重建中丢失，
@@ -21,17 +23,178 @@ from ._base import (StatusLine, Worker, append_log, connect_guarded, guide_banne
 from justoneapi_collector import transcribe_state as tstate
 from justoneapi_collector.transcribe import (
     CUDA_BUNDLES, DEFAULT_MODEL, MODELS, SUPPORTED_AUDIO_EXT, Transcriber,
-    TranscribeTask, bootstrap_engine, detect_gpu, engine_problem, human_size,
-    import_engine_zip, import_model_file, install_engine, install_model,
-    list_media_files, pick_cuda_bundle, scan_media_folder, speed_hint,
-    status_text, whisper_home,
+    TranscribeTask, bootstrap_engine, detect_gpu, engine_problem, engine_ready,
+    human_size, import_engine_zip, import_model_file, install_engine,
+    install_model, list_media_files, pick_cuda_bundle, scan_media_folder,
+    model_ready, speed_hint, status_text, whisper_home,
 )
 
 # ★ 2026-10-31 重建补回：下面这些 import 在源码反向重建时丢失，
 #   页面一打开就 NameError（按 pyflakes 的 undefined name 定位）。
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from gui_qt.widgets.progress import FlowProgressBar
 from ._base import require_feature
+
+# ★ 首次自动安装只做一次：沿用本页既有的 ctx.settings / save_settings() 持久化。
+#   键名 transcribe_first_run_done；用户点「停止」跳过或安装失败也写入标记，
+#   防止每次进入页面都重新联网（尊重客户网络环境）。
+_FIRST_RUN_DONE_KEY = "transcribe_first_run_done"
+
+
+def _auto_install_headless() -> bool:
+    """离屏 / 无头环境真值：绝不允许发起任何网络请求。
+
+    门禁与冒烟脚本会构造本页（QT_QPA_PLATFORM=offscreen 或 TRAFFIC_NO_ANIM=1），
+    这种环境下没有真实客户在看界面，必须完整跳过首次检测与自动安装。
+    """
+    return (
+        os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+        or (os.environ.get("TRAFFIC_NO_ANIM") or "").strip() == "1"
+    )
+
+
+def first_run_plan(engine_ready: bool, model_ready: bool, gpu_found: bool,
+                   done_flag: bool, *, headless: bool = False) -> dict:
+    """首次进入转文本页的纯判定：只回答「该自动做什么」，不产生副作用。
+
+    本函数是 pure function：不读环境变量、不碰 Qt、不发网络。``headless``
+    由调用方按 ``QT_QPA_PLATFORM=offscreen`` / ``TRAFFIC_NO_ANIM=1`` 算好后传入，
+    离屏/无头环境一律关闭全部自动动作（QA 用 socket hook 验零联网）。
+
+    返回三个开关：是否自动装 CPU 引擎 / 是否提示模型 / 是否提示 CUDA 可选。
+    前四个位置参数是固定 seam；``headless`` 只作 keyword-only 追加，
+    不改变前四参语义。
+    """
+    if headless or done_flag:
+        return {
+            "auto_install_engine": False,
+            "prompt_model": False,
+            "prompt_cuda": False,
+        }
+    return {
+        "auto_install_engine": not engine_ready,
+        "prompt_model": not model_ready,
+        "prompt_cuda": bool(gpu_found),
+    }
+
+
+_WIZARD_SEEN_KEY = "transcribe_wizard_seen"
+
+
+class EngineWizard(QDialog):
+    """首次配置向导：把「这台电脑该装什么」讲成三步，动作按钮直接落地。
+
+    ★ 为什么要有（2026-12-05 客户要求）
+      引擎分 CPU（约 2 MB）/ CUDA（约 439 MB）两种，模型从 small 465 MB
+      到更大的档位不等。客户电脑配置不可预知：没有 N 卡就装 CUDA 只会白等，
+      只给一句「点检测显卡」又等于把选择权丢回给不懂的人。向导按当前真实
+      状态逐项打勾，装完一项变绿一项。
+    """
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.setWindowTitle("文本转录 · 首次配置向导")
+        self.setMinimumWidth(600)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(12)
+
+        title = QLabel("按这台电脑的配置装一次，以后打开就能用")
+        title.setObjectName("H2")
+        root.addWidget(title)
+        intro = QLabel("引擎和模型都放在本机，只装一次、不上传任何音频。"
+                       "绿色的已经就绪，灰色的还差一步 —— 不确定的先装①和③，②有 N 卡再装。")
+        intro.setWordWrap(True)
+        intro.setObjectName("Caption")
+        root.addWidget(intro)
+
+        self._states = {}
+        specs = (
+            ("engine", "① 转写引擎（必需，CPU 约 2 MB）",
+             "任何电脑都能用：点下面「一键安装 CPU 引擎」，自动走国内镜像。"),
+            ("cuda", "② 显卡加速（可选，NVIDIA 显卡约 439 MB）",
+             "有独立 N 卡再装，速度约快 10 倍；不确定就跳过，不影响使用。"),
+            ("model", "③ 识别模型（必需，small 约 465 MB）",
+             "网速差可以让别人把模型文件拷给你，用「导入本地模型」。"),
+        )
+        for key, name, tip in specs:
+            row = QFrame()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 10, 12, 10)
+            rl.setSpacing(12)
+            st = QLabel("…")
+            st.setFixedWidth(76)
+            rl.addWidget(st)
+            text = QLabel(f"<b>{name}</b><br>"
+                          f"<span style='color:#6B7280'>{tip}</span>")
+            text.setWordWrap(True)
+            rl.addWidget(text, 1)
+            root.addWidget(row)
+            self._states[key] = st
+
+        line1 = QHBoxLayout()
+        line1.setSpacing(8)
+        b_cpu = QPushButton("一键安装 CPU 引擎")
+        b_cuda = QPushButton("检测显卡并装加速包")
+        b_model = QPushButton("下载模型")
+        b_imp_model = QPushButton("导入本地模型")
+        connect_guarded(b_cpu.clicked, lambda *_: page._install_engine_async("cpu"),
+                        on_error=lambda m: page.status.setText(m), label="向导装CPU引擎")
+        connect_guarded(b_cuda.clicked, lambda *_: page._detect_install(),
+                        on_error=lambda m: page.status.setText(m), label="向导检测显卡")
+        connect_guarded(b_model.clicked, lambda *_: page._install_model(),
+                        on_error=lambda m: page.status.setText(m), label="向导下模型")
+        connect_guarded(b_imp_model.clicked, lambda *_: page._import_model(),
+                        on_error=lambda m: page.status.setText(m), label="向导导入模型")
+        for b in (b_cpu, b_cuda, b_model, b_imp_model):
+            line1.addWidget(b)
+        root.addLayout(line1)
+
+        line2 = QHBoxLayout()
+        line2.setSpacing(8)
+        b_dir = QPushButton("打开引擎目录")
+        b_close = QPushButton("完成")
+        b_close.setObjectName("Primary")
+        connect_guarded(b_dir.clicked, lambda *_: page._open_engine_dir(),
+                        on_error=lambda m: page.status.setText(m), label="向导打开引擎目录")
+        connect_guarded(b_close.clicked, lambda *_: self.accept(), label="向导完成")
+        line2.addWidget(b_dir)
+        line2.addStretch(1)
+        line2.addWidget(b_close)
+        root.addLayout(line2)
+
+        # 状态每秒自检一次：装引擎是后台线程，装完这里要自己变绿，
+        # 不然客户会以为「装完了但向导没反应」。
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+        self.refresh()
+
+    def _mark(self, key: str, ok: bool, ok_text: str, miss_text: str):
+        lab = self._states.get(key)
+        if lab is None:
+            return
+        lab.setText(("✔ " if ok else "○ ") + (ok_text if ok else miss_text))
+        lab.setStyleSheet("color:#15803D;" if ok else "color:#9CA3AF;")
+
+    def refresh(self):
+        """按本机真实状态刷新三行打勾情况。"""
+        try:
+            self._mark("engine", bool(engine_ready("cpu")), "已就绪", "未安装")
+            self._mark("cuda", bool(engine_ready("cuda")), "已安装", "未安装（可选）")
+            self._mark("model", bool(model_ready(self.page._cur_model())),
+                       "已就绪", "未下载")
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    def closeEvent(self, e):                                 # noqa: N802
+        try:
+            self._timer.stop()
+        except Exception:                                    # noqa: BLE001
+            pass
+        super().closeEvent(e)
 
 
 class TranscribePage(QWidget):
@@ -57,13 +220,99 @@ class TranscribePage(QWidget):
         self._last_folder = ""
         self._build_ui()
         self._refresh_status()
-        # 开箱即用：释放内置 CPU 引擎。
-        # 延迟到事件循环启动后执行，避免在构造期 / 无头环境下启动后台线程导致崩溃。
-        from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, self._bootstrap_engine)
+        # 首次检测 / 自动安装推迟到 showEvent（页面真正可见）触发：
+        # 构造发生在主窗口建全部页面时，若在构造期排队 QTimer 等于「软件启动就下」，
+        # 拖慢启动；离屏 / 无头环境则由 _bootstrap_engine 完整早退。
+        self._first_run_shown = False
+
+    def showEvent(self, event):
+        """首次真正可见才做一次性首次检测；构造期与重复 show 都不触发。"""
+        super().showEvent(event)
+        if self._first_run_shown:
+            return
+        self._first_run_shown = True
+        self._bootstrap_engine()
 
     def _bootstrap_engine(self):
-        Worker(lambda w: bootstrap_engine("cpu")).start()
+        """首次可见后一次性：回报显卡情况 + 预备 CPU 引擎。
+
+        顺序：
+          1. 离屏 / 无头环境直接早退 —— 不启动 Worker、不发任何网络请求；
+          2. 后台探测显卡 → 只写 gpu_label，不自动切 CUDA、不自动下 439 MB CUDA 包；
+          3. 后台先尝试释放随包 CPU 引擎，再用 first_run_plan 判定：
+             全新客户自动从国内镜像装约 2 MB 的 CPU 引擎；首次标记先写，
+             停止/失败也不在下次进入时重复联网；模型只给一键引导，不静默下 465 MB。
+        """
+        if _auto_install_headless():
+            append_log(self.log, "离屏/无头环境：跳过首次显卡检测与自动安装（不发网络请求）")
+            return
+
+        def probe(worker):
+            gpu = detect_gpu()
+            worker.emit_log(f"显卡检测：{gpu.summary() if gpu.found else gpu.reason}")
+            return gpu
+
+        def on_gpu(gpu):
+            if gpu is not None and gpu.found:
+                self._gpu_found = True
+                self.gpu_label.setText(f"显卡：{gpu.summary()}")
+            else:
+                reason = (gpu.reason if gpu is not None else "") or "未检测到 NVIDIA 显卡"
+                self.gpu_label.setText(f"显卡：{reason}")
+            append_log(self.log, "首次显卡检测完成（仅显示，不自动切换设备、不自动下载 CUDA 包）")
+
+        gp = Worker(probe)
+        connect_guarded(gp.log, lambda m: append_log(self.log, m), label="首次显卡探测日志")
+        connect_guarded(gp.done, on_gpu, label="首次显卡探测完成")
+        connect_guarded(gp.error, lambda e: append_log(self.log, f"首次显卡探测失败：{e}"),
+                        label="首次显卡探测异常")
+        gp.start()
+
+        def ensure(worker):
+            # 老行为保留：先尝试释放随包目录（当前精简版没有该目录，返回 False）
+            bootstrap_engine("cpu")
+            return engine_ready("cpu")
+
+        def on_ready(ready):
+            done = bool(self.ctx.get_setting(_FIRST_RUN_DONE_KEY, False))
+            plan = first_run_plan(
+                engine_ready("cpu"), model_ready(self._cur_model()),
+                bool(getattr(self, "_gpu_found", False)), done,
+                headless=_auto_install_headless(),
+            )
+            if plan["auto_install_engine"]:
+                # 先写标记：用户点「停止」跳过或安装失败，都不在下次进入时重复联网
+                self.ctx.set_setting(_FIRST_RUN_DONE_KEY, True)
+                self.ctx.save_settings()
+                self.status.setText(
+                    "首次使用：正在从国内镜像下载并安装转写引擎（约 2 MB），可点「停止」跳过")
+                append_log(self.log,
+                           "首次使用：正在从国内镜像下载并安装转写引擎（约 2 MB）；"
+                           "只装 CPU 引擎，绝不自动下载 439 MB CUDA 包。可点「停止」跳过。")
+                self._install_engine_async("cpu", silent=True)
+            elif ready:
+                append_log(self.log, "CPU 引擎已就绪，无需下载")
+            else:
+                append_log(self.log,
+                           "首次自动安装已尝试过，不再重复；如需安装请点「检测显卡并一键安装」")
+            if plan["prompt_model"]:
+                append_log(self.log,
+                           "模型尚未就绪：点「下载模型」获取默认 small（约 465 MB），"
+                           "网速差可用「导入本地模型」；不会自动静默下载。")
+            # ★ 2026-12-05：第一次进来（引擎或模型还缺）直接弹配置向导，
+            #   把「装哪个引擎、装多大模型」一次讲清；只弹一次，标记先写，
+            #   客户关掉也不会下次再弹。
+            if (not ready or plan["prompt_model"]) and not bool(
+                    self.ctx.get_setting(_WIZARD_SEEN_KEY, False)):
+                self.ctx.set_setting(_WIZARD_SEEN_KEY, True)
+                self.ctx.save_settings()
+                QTimer.singleShot(700, self._open_wizard)
+
+        wp = Worker(ensure)
+        connect_guarded(wp.done, on_ready, label="首次引擎自检完成")
+        connect_guarded(wp.error, lambda e: append_log(self.log, f"首次引擎自检失败：{e}"),
+                        label="首次引擎自检异常")
+        wp.start()
 
     def _build_ui(self):
         # ★ v1.28.2：整页按钮统一走 connect_guarded。以前只有「停止」接了兜底，
@@ -77,8 +326,11 @@ class TranscribePage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(14)
-        root.addWidget(page_title("音视频转文本"))
-        root.addWidget(guide_banner("音视频转文本", self))
+        head = page_title("音视频转文本")
+        # ★ 2026-12-07 页头统一：使用提示收进页头右侧，不再单独占一条空横条
+        #   （深色主题下那条横条只有中间一个小字，看着像坏掉的输入框）。
+        head.add_action(guide_banner("音视频转文本", self))
+        root.addWidget(head)
         # ★ v1.28.3：以前这一页只有「一行文字 + 一根进度条」，客户既看不到
         #   还剩多少没转，也分不清目录里哪些已经转过。把隐藏状态摊成卡片。
         self._build_overview(root)
@@ -127,12 +379,16 @@ class TranscribePage(QWidget):
         b1 = QPushButton("🔍 检测显卡并一键安装")
         b2 = QPushButton("打开引擎目录")
         b3 = QPushButton("导入本地引擎包")
-        # ★ 这三个原来只 addWidget、没接任何槽：点了完全没反应。
+        b4 = QPushButton("配置向导")
+        # ★ 这四个原来只 addWidget、没接任何槽：点了完全没反应。
         #   「导入本地引擎包」更是上一轮慢速下载提示里许给客户的出口，必须真能用。
         wire(b1, self._detect_install, "检测显卡")
         wire(b2, self._open_engine_dir, "打开引擎目录")
         wire(b3, self._import_engine_zip, "导入本地引擎包")
+        # ★ 2026-12-05：配置向导 —— 客户电脑配置不可预知，用三步讲清装什么。
+        wire(b4, self._open_wizard, "配置向导")
         btn_row.addWidget(b1); btn_row.addWidget(b2); btn_row.addWidget(b3)
+        btn_row.addWidget(b4)
         btn_row.addStretch()
         eng_l.addLayout(btn_row)
         self.engine_status = QLabel("")
@@ -501,7 +757,40 @@ class TranscribePage(QWidget):
         i = self.model.currentIndex()
         return self.model_keys[i] if 0 <= i < len(self.model_keys) else DEFAULT_MODEL
 
+    def _confirm_gpu_once(self) -> bool:
+        """首次切到显卡转写时把黑屏风险说清楚（2026-12-06 客户实测反馈）。
+
+        为什么必须拦一次：黑屏是驱动在 CUDA 负载下崩了，软件这边既监测不到
+        也救不回来（整机只剩强制重启），所以唯一能做的就是切过去之前先讲清。
+        """
+        if self.device.currentIndex() != 1:
+            return True
+        if self.ctx.settings.get("transcribe_gpu_warned"):
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        ans = QMessageBox.warning(
+            self, "显卡转写有黑屏风险",
+            "有客户反馈：用显卡转写时电脑黑屏、主机还在转，但鼠标键盘都没反应，"
+            "只能强制重启。这通常是老显卡驱动在 CUDA 负载下崩了。\n\n"
+            "老机器、核显与独显混用、驱动两年以上没更新的，建议用 CPU 转写："
+            "慢一些，但稳定。\n\n确定继续用显卡吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if ans != QMessageBox.StandardButton.Yes:
+            return False
+        self.ctx.settings["transcribe_gpu_warned"] = True
+        return True
+
     def _on_change(self):
+        if getattr(self, "_gpu_reverting", False):
+            return
+        if not self._confirm_gpu_once():
+            # 客户选了「不用显卡」：退回 CPU，并让下面的偏好写入落到 cpu
+            self._gpu_reverting = True
+            try:
+                self.device.setCurrentIndex(0)
+            finally:
+                self._gpu_reverting = False
         self.ctx.settings["transcribe_device"] = "cuda" if self.device.currentIndex() == 1 else "cpu"
         self.ctx.settings["transcribe_model"] = self._cur_model()
         self.ctx.settings["transcribe_lang"] = self.lang.currentText()
@@ -525,6 +814,15 @@ class TranscribePage(QWidget):
             self._problem_label.setVisible(False)
 
     # ---------------------------------------------------------- 引擎安装
+    def _open_wizard(self):
+        """打开首次配置向导（模态，但下载/安装仍在后台跑，界面不冻结）。"""
+        try:
+            wiz = EngineWizard(self)
+            self._wizard = wiz
+            wiz.exec()
+        except Exception as exc:                             # noqa: BLE001
+            append_log(self.log, f"配置向导打开失败：{exc}")
+
     def _detect_install(self):
         """先检测（后台）→ 主线程确认 → 再后台下载安装。
 
@@ -551,11 +849,16 @@ class TranscribePage(QWidget):
         kind = "cpu"
         if gpu is None or not gpu.found or not gpu.cuda:
             reason = (gpu.reason if gpu is not None else "") or "没检测到可用的 NVIDIA 显卡"
-            QMessageBox.information(
+            yes = QMessageBox.question(
                 self, "将使用 CPU 转写",
-                f"{reason}\n\nCPU 引擎很小（约 2 MB，随安装包自带），"
-                f"现在装上，任何电脑都能转写，只是速度比显卡慢。")
+                f"{reason}\n\nCPU 引擎需首次联网从国内镜像安装（约 2 MB），装好后任何电脑都能转写，"
+                f"只是速度比显卡慢。\n\n现在下载并安装吗？选「否」不会下载，可稍后点"
+                f"「检测显卡并一键安装」；网络受限可用「导入本地引擎包」。")
             self.device.setCurrentIndex(0)
+            if yes != QMessageBox.StandardButton.Yes:
+                self.status.setText("已跳过自动安装；可点「检测显卡并一键安装」或「导入本地引擎包」")
+                append_log(self.log, "已跳过引擎下载，回落手动入口；转写前请确认引擎与模型已就绪。")
+                return
         else:
             self.gpu_label.setText(f"显卡：{gpu.summary()}")
             key, why = pick_cuda_bundle(gpu)
@@ -572,18 +875,24 @@ class TranscribePage(QWidget):
                     f"来源：GitHub 国内镜像，失败自动换源\n"
                     f"安装位置：{whisper_home()}\n\n"
                     f"只装一次，以后打开就能用，不用重复下载。\n"
-                    f"（现在不装也不影响：转写时会自动改用随包自带的 CPU 引擎，"
-                    f"结果一样，只是慢一些。）\n\n现在开始吗？")
+                    f"（现在不装也没关系：需要 CPU 转写时再点「检测显卡并一键安装」下载 CPU 引擎；"
+                    f"网络受限可用「导入本地引擎包」。）\n\n现在开始吗？")
                 if yes != QMessageBox.StandardButton.Yes:
                     self.status.setText("已取消安装")
                     return
                 kind = "cuda"
-                self.device.setCurrentIndex(1)
+                # ★ 2026-12-06：以前装完显卡引擎就直接把设备切到「显卡」，
+                #   客户下次点「开始转写」就吃到黑屏死机（老驱动 + CUDA）。
+                #   现在装好只提示可用，默认仍留在 CPU，让客户自己决定。
+                append_log(self.log,
+                           "显卡引擎已开始安装；装好后设备仍默认 CPU。"
+                           "要用显卡请在下拉里手动切换（老驱动可能黑屏，页面会先提示风险）。")
         self._install_engine_async(kind)
 
-    def _install_engine_async(self, kind: str):
+    def _install_engine_async(self, kind: str, silent: bool = False):
+        """后台下载安装引擎。silent=True 用于首次自动安装：不弹阻塞弹窗。"""
         who = "显卡" if kind == "cuda" else "CPU"
-        self.status.setText(f"正在下载{who}引擎…（不想等可点「停止」，切到 CPU 转录直接开始）")
+        self.status.setText(f"正在下载{who}引擎…（不想等可点「停止」，也可改用「导入本地引擎包」）")
         # ★ v1.28.2：下载期间把停止按钮点亮，并交出 downloader 供取消。
         #   439 MB 在只剩一条慢镜像时要十几分钟，没有出口是纯粹把客户困住。
         self._engine_stopped = False
@@ -610,11 +919,11 @@ class TranscribePage(QWidget):
                         lambda p, m: (self.progress.setValue(p), self.status.setText(m)),
                         label="引擎下载进度")
         connect_guarded(w.log, lambda m: append_log(self.log, m), label="引擎下载日志")
-        connect_guarded(w.done, lambda r: self._on_engine_installed(kind, r),
+        connect_guarded(w.done, lambda r: self._on_engine_installed(kind, r, silent=silent),
                         label="引擎安装完成")
         connect_guarded(w.error,
                         lambda e: (append_log(self.log, f"引擎安装失败：{e}"),
-                                   self._on_engine_installed(kind, (False, str(e)))),
+                                   self._on_engine_installed(kind, (False, str(e)), silent=silent)),
                         label="引擎安装异常")
         w.start()
         self._install_worker = w
@@ -633,12 +942,13 @@ class TranscribePage(QWidget):
         self.stop_btn.setEnabled(False)
         self.start_btn.setEnabled(True)
         self.progress.setValue(0)
-        self.status.setText("已停止下载。把「设备」切到「CPU 转录」即可直接开始转写")
-        append_log(self.log, "已停止下载引擎。CPU 引擎随软件自带、不用联网，"
-                            "把「设备」切到「CPU 转录」就能直接转写（结果一样，只是慢一些）。")
+        self.status.setText("已停止下载。若要走 CPU，请确认 CPU 引擎与模型已就绪；"
+                            "未就绪可用「导入本地引擎包」")
+        append_log(self.log, "已停止下载引擎。CPU 引擎也需要先安装或导入；"
+                            "如已就绪，把「设备」切到「CPU 转录」就能转写（结果一样，只是慢一些）。")
         return True
 
-    def _on_engine_installed(self, kind: str, result):
+    def _on_engine_installed(self, kind: str, result, silent: bool = False):
         from PySide6.QtWidgets import QMessageBox
 
         # 无论是成功、失败还是被停止，都要把按钮状态复位
@@ -655,21 +965,29 @@ class TranscribePage(QWidget):
             self.status.setText(f"{'显卡' if kind == 'cuda' else 'CPU'}引擎已就绪，可以开始转写")
             append_log(self.log, f"引擎安装成功：{msg}")
         else:
-            self.status.setText("引擎未安装，可改用 CPU 转录")
+            if kind == "cpu":
+                self.status.setText("CPU 引擎未装好，请重试安装或导入本地引擎包")
+            else:
+                self.status.setText("显卡引擎未装好；CPU 引擎也需要先安装或导入")
             append_log(self.log, f"引擎安装失败：{msg}")
+            if silent:
+                # 首次自动安装：不弹阻塞弹窗，只写 status / log 中文提示
+                self.status.setText("首次自动安装 CPU 引擎失败，可点「检测显卡并一键安装」重试或「导入本地引擎包」")
+                append_log(self.log, "首次自动安装未成功，不影响使用；稍后可点「检测显卡并一键安装」重试。")
+                return
             if stopped:
                 # 用户自己点的停止，不要再弹一个吓人的失败框
                 return
             # ★ 失败弹窗要给可操作的下一步：显卡引擎不是转写的前置条件，
-            #   随包自带 CPU 引擎，别让客户以为软件坏了。
+            #   但 CPU 引擎当前也没有随包内置，别让客户以为装一半就能直接转写。
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
             box.setWindowTitle("引擎没装好，但可以照常转写")
             box.setText(str(msg))
             box.setInformativeText(
                 "显卡引擎只影响速度，不影响能不能用。\n"
-                "点「改用 CPU 转写」即可立刻开始（引擎随软件自带、不用联网，"
-                "结果一样，只是慢一些）；也可以稍后再点「检测显卡并一键安装」。")
+                "如果本机已装好 CPU 引擎，点「改用 CPU 转写」即可开始（结果一样，只是慢一些）；"
+                "如果 CPU 引擎也没装，可点「导入本地引擎包」或稍后重新点「检测显卡并一键安装」。")
             box.addButton("改用 CPU 转写", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("知道了", QMessageBox.ButtonRole.RejectRole)
             box.exec()
@@ -678,7 +996,7 @@ class TranscribePage(QWidget):
                 self.device.setCurrentIndex(0)
                 self._refresh_status()
                 self.status.setText("已切到 CPU 转录，添加文件后即可开始")
-                append_log(self.log, "已切换到 CPU 转录：随软件自带的引擎已就绪，可直接开始转写。")
+                append_log(self.log, "已切换到 CPU 转录；请确认引擎和模型已就绪，添加文件后即可开始。")
 
     def _install_model(self):
         key = self._cur_model()
@@ -879,24 +1197,43 @@ class TranscribePage(QWidget):
             self.status.setText("演示模式：未连接转写引擎，请在实际环境运行")
             return
         device = "cuda" if self.device.currentIndex() == 1 else "cpu"
-        # ★ 开跑前拦一道：显卡引擎缺运行库时，硬跑会弹出 Windows 的
-        #   「由于找不到 cublas64_xx.dll，无法继续执行代码」系统框，进程卡在那儿，
-        #   用户只能点「确定」然后看着任务失败。这里提前说清并改用 CPU。
-        if device == "cuda":
-            problem = engine_problem("cuda")
-            if problem:
-                from PySide6.QtWidgets import QMessageBox
-                bootstrap_engine("cpu")     # 随包自带，先补一次再判断能不能降级
-                if engine_problem("cpu"):
-                    QMessageBox.warning(self, "显卡引擎不可用", problem)
-                    self.status.setText("显卡引擎不可用，请先安装引擎")
-                    return
+        # ★ 显卡档缺运行库但 CPU 可用时，沿用既有降级路径（不打断客户）。
+        #   显卡引擎缺库硬跑会弹 Windows「找不到 cublas64_xx.dll」系统框，
+        #   进程卡在那儿只能点「确定」，所以必须在取 exe 之前查文件。
+        if device == "cuda" and engine_problem("cuda"):
+            from PySide6.QtWidgets import QMessageBox
+            why = engine_problem("cuda")
+            bootstrap_engine("cpu")     # 尝试从内置目录补齐；没有内置目录时返回 False
+            if not engine_problem("cpu"):
                 QMessageBox.information(
                     self, "本次改用 CPU 转写",
-                    problem + "\n\n本次先用 CPU 转写（结果完全一样，只是慢一些）。"
+                    why + "\n\n本次先用 CPU 转写（结果完全一样，只是慢一些）。"
                     "把显卡引擎装好后会自动走显卡。")
                 self.device.setCurrentIndex(0)      # 触发 _on_change，偏好也一起更新
                 device = "cpu"
+            else:
+                QMessageBox.warning(self, "显卡引擎不可用", why)
+                self.status.setText("显卡引擎不可用，请先安装引擎")
+                return
+
+        # ★ P1：两种设备统一预检。引擎或模型未就绪就当场用弹窗说清，
+        #   并指向三个现成入口；不再让失败原因只进运行日志、变成「成功 0/N」哑失败。
+        from PySide6.QtWidgets import QMessageBox
+        model = self._cur_model()
+        engine_why = engine_problem(device)
+        model_why = "" if model_ready(model) else f"模型 {model} 还没下载（默认 small 约 465 MB）"
+        if engine_why or model_why:
+            lines = [x for x in (engine_why, model_why) if x]
+            QMessageBox.warning(
+                self, "引擎或模型还没就绪",
+                "\n\n".join(lines)
+                + "\n\n三个现成入口任选其一：\n"
+                  "①「检测显卡并一键安装」——从国内镜像装引擎（CPU 约 2 MB）；\n"
+                  "②「下载模型」——下载所需模型，网速差可用「导入本地模型」；\n"
+                  "③「导入本地引擎包」——手动导入引擎。\n"
+                  "就绪后再点「开始转写」，不会再出现只报「成功 0/N」的哑失败。")
+            self.status.setText("引擎/模型未就绪，未开始转写；请用页面上的三个入口准备")
+            return
         out = self.out_dir.text().strip() or None
         self._running = True
         self.start_btn.setEnabled(False)

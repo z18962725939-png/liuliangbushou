@@ -59,7 +59,9 @@ class EmptyHint(QFrame):
 
         self._glyph = QLabel()
         self._glyph.setObjectName("EmptyGlyph")
-        self._glyph.setFixedSize(36, 36)
+        # ★ 2026-12-01：36 → 46px，与设计稿 .empty .glyph 同尺寸。
+        #   36px 的圆角方块在表格里像一枚小图标按钮，撑不起"这一格是空的"。
+        self._glyph.setFixedSize(46, 46)
         self._glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(self._glyph, 0, Qt.AlignmentFlag.AlignHCenter)
 
@@ -69,6 +71,10 @@ class EmptyHint(QFrame):
         self._title = QLabel(title)
         self._title.setObjectName("EmptyTitle")
         self._title.setWordWrap(True)
+        # ★ 2026-12-07：换行 QLabel 的 sizeHint 会自己算出一个很窄的宽度
+        #   （「输入名称或关键词…」被算成 104px，布局只给一行高度 → 右边被裁）。
+        #   宽度统一在 reposition() 里按表格实宽显式设定，这里只给上限。
+        self._title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._title.setMaximumWidth(460)
         self._title.setSizePolicy(QSizePolicy.Policy.Preferred,
                                   QSizePolicy.Policy.Preferred)
@@ -79,6 +85,7 @@ class EmptyHint(QFrame):
             self._body = QLabel(body)
             self._body.setObjectName("EmptyBody")
             self._body.setWordWrap(True)
+            self._body.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             self._body.setMaximumWidth(460)
             self._body.setSizePolicy(QSizePolicy.Policy.Preferred,
                                      QSizePolicy.Policy.Preferred)
@@ -113,14 +120,14 @@ class EmptyHint(QFrame):
         color = "#C8F751" if mode == "dark" else "#0B0E14"
         if self._icon_name:
             try:
-                icon = nav_icon(self._icon_name, color, 20)
+                icon = nav_icon(self._icon_name, color, 22)
                 if icon.isNull():
-                    icon = info_icon(color, 20)
+                    icon = info_icon(color, 22)
             except Exception:                                   # noqa: BLE001
-                icon = info_icon(color, 20)
+                icon = info_icon(color, 22)
         else:
-            icon = info_icon(color, 20)
-        self._glyph.setPixmap(icon.pixmap(20, 20))
+            icon = info_icon(color, 22)
+        self._glyph.setPixmap(icon.pixmap(22, 22))
 
     # ------------------------------------------------------------ 几何跟随
     def reposition(self):
@@ -132,6 +139,21 @@ class EmptyHint(QFrame):
             hdr = table.horizontalHeader()
             top = hdr.height() if hdr.isVisible() else 0
             avail_h = max(0, table.height() - top)
+            # ★ 2026-12-07：必须显式给标签定宽。换行 QLabel 的 sizeHint 宽度
+            #   不可靠（实测 17 个汉字被算成 104px），布局会照这个宽度把正文
+            #   折成多行却被压成单行高，客户看到的就是被切一半的话。
+            #   取「表格实宽 - 左右边距」并封顶 460，短文案靠居中对齐看不出来。
+            label_w = min(460, max(120, table.width() - 36))
+            # ★ 只给宽度还不够：布局按 QLabel 的 sizeHint 高度分配，长文案
+            #   折成两行却只拿到一行高，第二行被裁（视频号解析页实测）。
+            #   这里按实际折行高度把高度也钉住。
+            for lab in (self._title, self._body):
+                if lab is None:
+                    continue
+                lab.setFixedWidth(label_w)
+                lab_h = lab.heightForWidth(label_w)
+                if lab_h > 0:
+                    lab.setFixedHeight(lab_h)
             self.setGeometry(0, top, table.width(), avail_h)
             self._adapt(avail_h)
         except Exception:                                       # noqa: BLE001
@@ -147,8 +169,8 @@ class EmptyHint(QFrame):
           所以：够高就全显示，不够就先丢正文，再不够就只留标题。
           **出口按钮优先级最高**，它是空态唯一有用的部分。
         """
-        full = avail_h >= 168
-        mid = avail_h >= 112
+        full = avail_h >= 182
+        mid = avail_h >= 118
         self._glyph.setVisible(full)
         if self._body is not None:
             self._body.setVisible(full)

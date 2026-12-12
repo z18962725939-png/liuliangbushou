@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHeaderView, QHBoxLayout,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ._base import connect_guarded
-from ._base import (StatusLine, Worker, append_log, confirm_destructive, danger_button,
-                    form_row, guide_banner, log_panel, page_title, vertical_card)
+from ._base import (StatusLine, TwoColumn, Worker, append_log,
+                    confirm_destructive, danger_button, form_row,
+                    guide_banner, log_panel, page_title, vertical_card)
 
 from justoneapi_collector.keyword_search import (DEPTH_PLANS, KEYWORD_COLUMNS,
                                                 SORT_OPTIONS, TIME_OPTIONS,
@@ -27,7 +28,7 @@ from justoneapi_collector.keyword_search import (DEPTH_PLANS, KEYWORD_COLUMNS,
 # ★ 2026-10-31 重建补回：下面这些 import 在源码反向重建时丢失，
 #   页面一打开就 NameError（按 pyflakes 的 undefined name 定位）。
 from gui_qt.widgets.progress import FlowProgressBar
-from gui_qt.widgets.stat import StatCard, TopBars, _fmt_num, stat_row
+from gui_qt.widgets.stat import BigNumber, TopBars, _fmt_num
 from ._base import cell_num, connection_diagnosis, fill_platform_box, require_feature, selected_row_links, send_to_script
 from justoneapi_collector import licensing
 
@@ -46,6 +47,7 @@ class KeywordPage(QWidget):
         self.ctx = ctx
         self._stop = False
         self._worker = None
+        self._mode = "light"          # KPI 卡自己画边框，要跟着主题换色
         self._build_ui()
         if self.ctx.demo:
             self._warn_not_connected(silent=True)
@@ -67,131 +69,154 @@ class KeywordPage(QWidget):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("关键词抓取"))
-        root.addWidget(guide_banner("关键词抓取", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("关键词抓取")
+        self._head.add_action(guide_banner("关键词抓取", self))
+        root.addWidget(self._head)
 
-        # ---------------- 抓取设置 ----------------
-        top, tl = vertical_card("关键词视频抓取（支持多个关键词一次抓全）", self)
-        r1 = QHBoxLayout()
+        # ---- KPI 四卡 -------------------------------------------------
+        krow = QHBoxLayout()
+        krow.setSpacing(16)
+        self.k_count = BigNumber("抓到视频", "—", "条", "去重后按点赞排序",
+                                 mode=self._mode, size=25, boxed=True)
+        self.k_top = BigNumber("最高点赞", "—", "", "这批里最猛的一条",
+                               mode=self._mode, size=25, boxed=True)
+        self.k_avg = BigNumber("平均点赞", "—", "", "越高竞争越激烈",
+                               mode=self._mode, size=25, boxed=True)
+        self.k_kw = BigNumber("关键词", "0", "个", "可一次抓多个",
+                              mode=self._mode, size=25, boxed=True)
+        self._kpis = [self.k_count, self.k_top, self.k_avg, self.k_kw]
+        for w in self._kpis:
+            krow.addWidget(w, 1)
+        root.addLayout(krow)
+
+        # ---- 两列：抓取设置 | 这批结果 --------------------------------
+        top, tl = vertical_card("抓取设置", self)
+        fr = QHBoxLayout()
+        fr.setSpacing(8)
         self.platform = QComboBox()
         # 显示中文、值仍是接口要的英文键（详见 _base.fill_platform_box 的说明）
         fill_platform_box(self.platform)
-        r1.addLayout(form_row("平台", self.platform))
-        r1.addStretch()
-        tl.addLayout(r1)
+        fr.addWidget(self.platform)
+        fr.addStretch()
+        tl.addLayout(fr)
 
-        # 关键词改成多行输入：一行一个最直观，也兼容原来的逗号分隔写法
-        krow = QHBoxLayout()
-        krow.setSpacing(10)
-        klab = QLabel("关键词")
-        klab.setMinimumWidth(96)
-        klab.setStyleSheet("color:#374151;")
-        krow.addWidget(klab, 0, Qt.AlignmentFlag.AlignTop)
-        kw_box = QVBoxLayout()
-        kw_box.setSpacing(4)
         self.keywords = QPlainTextEdit()
-        self.keywords.setFixedHeight(74)
+        self.keywords.setFixedHeight(88)
         self.keywords.setTabChangesFocus(True)
         self.keywords.setPlaceholderText(
             "一行一个关键词（也支持逗号分隔），例如：\n减脂餐\n减肥食谱\n瘦肚子")
-        kw_box.addWidget(self.keywords)
+        tl.addWidget(self.keywords)
         self.kw_count = QLabel("")
-        self.kw_count.setStyleSheet("color:#6B7280;font-size:12px;")
-        kw_box.addWidget(self.kw_count)
-        krow.addLayout(kw_box, 1)
-        tl.addLayout(krow)
+        self.kw_count.setObjectName("Caption")
+        self.kw_count.setWordWrap(True)
+        tl.addWidget(self.kw_count)
 
         r2 = QHBoxLayout()
+        r2.setSpacing(10)
         self.sort_box = QComboBox()
         self.sort_box.addItems(list(SORT_OPTIONS.keys()))
-        self.sort_box.setFixedWidth(180)
+        self.sort_box.setMinimumWidth(140)
         r2.addLayout(form_row("排序", self.sort_box))
         self.time_box = QComboBox()
         self.time_box.addItems(list(TIME_OPTIONS.keys()))
-        self.time_box.setFixedWidth(130)
-        r2.addLayout(form_row("时间范围", self.time_box))
+        self.time_box.setMinimumWidth(110)
+        r2.addLayout(form_row("时间", self.time_box))
         self.depth_box = QComboBox()
         self.depth_box.addItems(list(DEPTH_PLANS.keys()))
         # 默认「快速」：体验版客户一天只有 10 次额度，默认就开 9 次请求太狠，
         # 想要更多由用户自己往上调（按钮旁会实时显示预计消耗与剩余额度）。
         self.depth_box.setCurrentIndex(0)
-        self.depth_box.setFixedWidth(170)
-        r2.addLayout(form_row("抓取深度", self.depth_box))
+        self.depth_box.setMinimumWidth(120)
+        r2.addLayout(form_row("深度", self.depth_box))
         r2.addStretch()
         tl.addLayout(r2)
 
         r3 = QHBoxLayout()
+        r3.setSpacing(10)
         self.min_digg = QLineEdit("0")
-        self.min_digg.setFixedWidth(110)
+        self.min_digg.setFixedWidth(90)
         self.min_digg.setToolTip("只保留点赞数 ≥ 该值的视频；0 表示不过滤")
         r3.addLayout(form_row("最低点赞", self.min_digg))
         self.max_fans = QLineEdit("0")
-        self.max_fans.setFixedWidth(110)
+        self.max_fans.setFixedWidth(90)
         self.max_fans.setToolTip("只保留作者粉丝 ≤ 该值的视频；0 表示不限。"
                                  "注意小红书/快手搜索不返回粉丝数，填了也不生效")
         r3.addLayout(form_row("粉丝上限", self.max_fans))
-        self.quota_hint = QLabel("")
-        self.quota_hint.setStyleSheet("color:#6B7280;font-size:12px;")
-        r3.addWidget(self.quota_hint)
         r3.addStretch()
         tl.addLayout(r3)
 
+        self.quota_hint = QLabel("")
+        self.quota_hint.setObjectName("Caption")
+        self.quota_hint.setWordWrap(True)
+        tl.addWidget(self.quota_hint)
+
         r4 = QHBoxLayout()
+        r4.setSpacing(8)
         self.run_btn = QPushButton("开始抓取"); self.run_btn.setObjectName("Primary")
         self.run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         connect_guarded(self.run_btn.clicked, lambda *_: self._run(), on_error=lambda msg: self.status.setText(msg), label="run")
         self.stop_btn = QPushButton("停止"); self.stop_btn.setEnabled(False)
         connect_guarded(self.stop_btn.clicked, lambda *_: self._stop_run(), on_error=lambda msg: self.status.setText(msg), label="stop run")
+        r4.addWidget(self.run_btn)
+        r4.addWidget(self.stop_btn)
+        r4.addStretch()
+        tl.addLayout(r4)
+        self.progress = FlowProgressBar(); self.progress.setValue(0)
+        tl.addWidget(self.progress)
+        tl.addStretch(1)
+
+        ov, ol = vertical_card("这批结果", self)
+        self.ov_bars = TopBars()
+        self.ov_bars.setMinimumHeight(150)
+        ol.addWidget(self.ov_bars)
+        ov_hint = QLabel("条形榜按点赞排出前 5 条；完整明细在下面的抓取结果表里。")
+        ov_hint.setObjectName("Caption")
+        ov_hint.setWordWrap(True)
+        ol.addWidget(ov_hint)
+        ol.addStretch(1)
+
+        root.addWidget(TwoColumn([(top, 0, 0, 1), (ov, 0, 1, 1)]))
+
+        # ---- 结果卡 ---------------------------------------------------
+        # ★ 2026-12-01：默认空文本 —— 「就绪」在页脚是一句没有信息量的噪声
+        self.status = StatusLine("")
+        self.status.mark("idle")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+
+        res, rl = vertical_card("抓取结果", self)
+        res.set_hint("按点赞从高到低")
         self.export_btn = QPushButton("导出Excel"); self.export_btn.setEnabled(False)
         connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self.status.setText(msg), label="export")
         self.copy_btn = QPushButton("复制链接"); self.copy_btn.setEnabled(False)
         connect_guarded(self.copy_btn.clicked, lambda *_: self._copy_links(), on_error=lambda msg: self.status.setText(msg), label="copy links")
-        self.clear_btn = danger_button("清空结果"); self.clear_btn.setEnabled(False)
-        connect_guarded(self.clear_btn.clicked, lambda *_: self._clear(), on_error=lambda msg: self.status.setText(msg), label="clear")
         self.script_btn = QPushButton("写同款文案")
         self.script_btn.setEnabled(False)          # 有结果才可用，避免空点
         self.script_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.script_btn.setToolTip("把选中作品的链接带到「文案仿写」，直接扒口播稿再仿写")
         connect_guarded(self.script_btn.clicked, lambda *_: self._to_script(), on_error=lambda msg: self.status.setText(msg), label="to script")
-        for b in (self.run_btn, self.stop_btn, self.export_btn, self.copy_btn,
-                  self.script_btn, self.clear_btn):
-            r4.addWidget(b)
-        r4.addStretch()
-        tl.addLayout(r4)
-        root.addWidget(top)
-
-        # ---------------- 结果表 ----------------
-        # ★ v1.14.4：进度条与状态上移到结果卡之前（原来在表格和日志下方，会被顶出视口）
-        self.progress = FlowProgressBar(); self.progress.setValue(0)
-        root.addWidget(self.progress)
-        self.status = StatusLine("就绪")
-        self.status.mark("idle")
-        self.status.setWordWrap(True)
-        root.addWidget(self.status)
-
-        res, rl = vertical_card("抓取结果（按点赞从高到低）", self)
-
-        # 概览：先给结论（多少条、最猛多少赞），再给明细表
-        self.ov_count = StatCard("抓到", "—", "条相关视频")
-        self.ov_top = StatCard("最高点赞", "—", "这批里数据最猛的一条")
-        self.ov_avg = StatCard("平均点赞", "—", "判断这个词的竞争强度")
-        rl.addLayout(stat_row([self.ov_count, self.ov_top, self.ov_avg]))
-        self.ov_bars = TopBars()
-        rl.addWidget(self.ov_bars)
+        self.clear_btn = danger_button("清空结果"); self.clear_btn.setEnabled(False)
+        connect_guarded(self.clear_btn.clicked, lambda *_: self._clear(), on_error=lambda msg: self.status.setText(msg), label="clear")
+        for b in (self.export_btn, self.copy_btn, self.script_btn, self.clear_btn):
+            res.add_head(b)
 
         cols = list(KEYWORD_COLUMNS)
         self.table = QTableWidget(0, len(cols))
         self.table.setHorizontalHeaderLabels(cols)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(2, 260)          # 标题列给宽一点
-        rl.addWidget(self.table, 1)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(_C_TITLE, QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(240)
+        rl.addWidget(self.table)
         root.addWidget(res, 1)
 
         self.log = log_panel()
-        root.addWidget(self.log, 1)
+        self.log.setFixedHeight(84)
+        root.addWidget(self.log)
 
         # 选项变化时刷新额度预估
         for box in (self.platform, self.sort_box, self.time_box, self.depth_box):
@@ -236,12 +261,10 @@ class KeywordPage(QWidget):
             txt = f"预计消耗 {total} 次调用，今日剩余 {left} 次"
             if total > left:
                 txt += "（额度不够，建议改用「快速」或减少关键词）"
-                self.quota_hint.setStyleSheet("color:#DC2626;font-size:12px;font-weight:600;")
-            else:
-                self.quota_hint.setStyleSheet("color:#6B7280;font-size:12px;")
             self.quota_hint.setText(txt)
         else:
             self.quota_hint.setText(f"预计消耗 {total} 次调用")
+        self.k_kw.set_value(len(kws), "个")
 
     def _split_keywords(self) -> list[str]:
         """拆关键词：一行一个，也兼容逗号（中英文）分隔；去重保序。"""
@@ -327,6 +350,9 @@ class KeywordPage(QWidget):
         self.stop_btn.setEnabled(False)
         self.progress.setValue(100)
 
+    def _sync_empty(self):
+        """结果为空时把「清空/复制/写文案」置灰（表内空态由 EmptyHint 负责）。"""
+
     def _on_done(self, results):
         rows = rows_from_results(results or [])
         cols = list(KEYWORD_COLUMNS)
@@ -339,6 +365,7 @@ class KeywordPage(QWidget):
         self.copy_btn.setEnabled(bool(rows))
         self.clear_btn.setEnabled(bool(rows))
         self.script_btn.setEnabled(bool(rows))
+        self._sync_empty()
         self._update_overview()
 
         total_req = sum(getattr(r, "requests_used", 0) for r in (results or []))
@@ -364,9 +391,9 @@ class KeywordPage(QWidget):
         """结果概览：条数 / 最高点赞 / 平均点赞 + Top5 条形榜。"""
         t = self.table
         if t.rowCount() == 0:
-            self.ov_count.set_value("—", "还没跑，先点「开始抓取」")
-            self.ov_top.set_value("—", "")
-            self.ov_avg.set_value("—", "")
+            self.k_count.set_value("—", "条")
+            self.k_top.set_value("—")
+            self.k_avg.set_value("—")
             self.ov_bars.clear()
             return
 
@@ -378,11 +405,9 @@ class KeywordPage(QWidget):
         for r in range(t.rowCount()):
             rows.append((cell(r, _C_TITLE) or "（无标题）", cell_num(cell(r, _C_DIGG))))
         diggs = [d for _t, d in rows if d > 0]
-        self.ov_count.set_value(f"{len(rows)}", "条相关视频", "ok")
-        self.ov_top.set_value(_fmt_num(max(diggs)) if diggs else "—",
-                              "这批里数据最猛的一条")
-        self.ov_avg.set_value(_fmt_num(sum(diggs) / len(diggs)) if diggs else "—",
-                              "越高说明这个词竞争越激烈")
+        self.k_count.set_value(f"{len(rows)}", "条")
+        self.k_top.set_value(_fmt_num(max(diggs)) if diggs else "—")
+        self.k_avg.set_value(_fmt_num(sum(diggs) / len(diggs)) if diggs else "—")
         top = sorted(rows, key=lambda kv: kv[1], reverse=True)[:5]
         self.ov_bars.set_items([(t2, d, _fmt_num(d)) for t2, d in top], "点赞")
 
@@ -398,8 +423,9 @@ class KeywordPage(QWidget):
             self.status.mark("error")
 
     def apply_theme(self, mode: str):
-        """主题切换：概览区自绘组件跟着换色。"""
-        for c in (self.ov_count, self.ov_top, self.ov_avg):
+        """主题切换：KPI 卡与条形榜都是自绘的，要跟着换色。"""
+        self._mode = mode
+        for c in getattr(self, "_kpis", []):
             c.apply_theme(mode)
         self.ov_bars.apply_theme(mode)
 
@@ -410,6 +436,7 @@ class KeywordPage(QWidget):
         self.copy_btn.setEnabled(False)
         self.clear_btn.setEnabled(False)
         self.script_btn.setEnabled(False)
+        self._sync_empty()
         self._update_overview()
         title, detail = connection_diagnosis()
         self.status.setText(f"⚠ {title}")
@@ -478,5 +505,6 @@ class KeywordPage(QWidget):
         self.copy_btn.setEnabled(False)
         self.clear_btn.setEnabled(False)
         self.script_btn.setEnabled(False)
+        self._sync_empty()
         self._update_overview()
         self.status.setText(f"已清空 {n} 条结果")

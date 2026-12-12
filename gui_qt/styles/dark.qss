@@ -1,11 +1,11 @@
 /* 流量捕手 · 深色主题 (QSS)
    ---------------------------------------------------------------------------
    ★ 2026-10-17 品牌改版
-   页面底直接用官网 hero 的 #0B0E14 —— 客户从官网（深墨 + 柠檬）进到软件，
+   页面底直接用官网 hero 的 #0a0b0e —— 客户从官网（深墨 + 柠檬）进到软件，
    切到深色就是同一块画布，这是最短的品牌闭环。
 
    角色分工与浅色主题互补（两套主题都要保证"选中态一眼可见"）：
-     柠檬 #C8F751 = 深色主题的结构色｜导航选中、主按钮、进度条、图表主线
+     柠檬 #ff6a3d = 深色主题的结构色｜导航选中、主按钮、进度条、图表主线
         → 深底上它是唯一的亮色，识别度最高
      中性灰阶      = 大面积文字与容器，避免整页发亮刺眼
 
@@ -18,26 +18,27 @@
 }
 
 QWidget {
-    background: #0B0E14;
-    color: #E6E9EF;
+    background: #0a0b0e;
+    color: #e9ecf2;
+    /* ★ 正文基准 13px；字号五档铁律 12/13/16/20/26（与浅色主题同一套）。 */
     font-size: 13px;
     /* ★ 2026-10-18：选区色。
-       Qt 默认给的是系统蓝（#0078D4 那一档），跟整套配色毫无关系 ——
+       Qt 默认给的是系统蓝（#5b9dff 那一档），跟整套配色毫无关系 ——
        impeccable 的 craft-floor 把「你没有画的那部分」列成最便宜的破绽：
        选区、插入符、滚动条、焦点框，全都是浏览器/系统的默认皮肤。
        这里用柠檬的深压版做底、柠檬的浅版做字，跟主题是同一支线。 */
-    selection-background-color: #33421A;
-    selection-color: #E9F6C7;
+    selection-background-color: #4a2a1c;
+    selection-color: #ffd9cb;
 }
 /* 输入类控件单独写一遍：selection-* 在 Qt 里靠继承传递，
    但 QLineEdit / QTextEdit 系列有自己的绘制路径，落一遍才保险。 */
 QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser {
-    selection-background-color: #33421A;
-    selection-color: #E9F6C7;
+    selection-background-color: #4a2a1c;
+    selection-color: #ffd9cb;
 }
 
 /* ★★ 叶控件必须透明（与浅色主题同因，见 light.qss 里的说明）
-   不透明的话每个 QLabel 都自带一块 #0B0E14，落在 #141821 的卡片上就是深色
+   不透明的话每个 QLabel 都自带一块 #0a0b0e，落在 #171a21 的卡片上就是深色
    叠深色的方块 —— 客户反馈的「阴影不一样」在深色下是反过来的「色块」。 */
 QLabel, QCheckBox, QRadioButton {
     background: transparent;
@@ -46,104 +47,104 @@ QLabel, QCheckBox, QRadioButton {
 /* 四级表面（2026-10-17 二次改版，借 Linear 的做法）
    深色界面的层级**不能靠阴影**（深底上阴影几乎看不见，只会糊成一团），
    只能靠「面比面亮一档」+ hairline 勾边。整套只用这四个值，别再造新色：
-     canvas  #090C11  页面底
-     s1      #12171F  面板 / 卡片（抬 1 档）
-     s2      #1A212B  悬停 / 内嵌槽（再抬 1 档）
-     s3      #232B37  按下 / 选中底
+     canvas  #08090c  页面底
+     s1      #121419  面板 / 卡片（抬 1 档）
+     s2      #1d212a  悬停 / 内嵌槽（再抬 1 档）
+     s3      #262b36  按下 / 选中底
    ★ 2026-10-17 三次改版：面板与画布的差值从 5 个亮度点拉到 9 个。
      上一版实拍整屏「糊成一块深灰」—— 客户说的"没质感"有一半来自这里：
      面比底只亮一点点时，眼睛分不出哪是一块面板，只看见一片色。
    画布保持官网 hero 的墨色，只把"面"抬起来，品牌色不变。 */
 QFrame#Card {
-    background: #12171F;
-    border: 1px solid #232B36;
+    background: #121419;
+    border: 1px solid #262b36;
     border-radius: 16px;
 }
 
 /* 面板与列表：苹果式 inset 分组的深色版本（见 light.qss 的说明）
-   ★ 2026-10-18：这里原来是 #151B24 → #10151C 的极轻渐变，按 tasteskill
+   ★ 2026-10-18：这里原来是 #171a21 → #101217 的极轻渐变，按 tasteskill
      家规（渐变一律不用：背景、按钮、文字都不用）拿掉了。深色的"厚度"靠
      画布 / 面 / 边三级色阶表达，不靠渐变。 */
 QFrame#Panel {
-    background: #131922;
-    border: 1px solid #232B36;
+    background: #121419;
+    border: 1px solid #262b36;
     border-radius: 18px;
 }
 QFrame#PanelFlat {
-    background: #12171F;
-    border: 1px solid #232B36;
+    background: #121419;
+    border: 1px solid #262b36;
     border-radius: 18px;
 }
 QFrame#HSep, QFrame#VLine {
-    background: #232B36;
+    background: #262b36;
     border: none;
 }
 QPushButton#ToolPill {
     background: transparent;
-    border: 1px solid #232B36;
+    border: 1px solid #262b36;
     border-radius: 999px;
     padding: 6px 14px;
     font-size: 12px;
-    color: #98A2B0;
+    color: #a4acbc;
 }
 QPushButton#ToolPill:focus {
-    border: 1px solid #C8F751;
-    color: #EDF0F4;
+    border: 1px solid #ff6a3d;
+    color: #e9ecf2;
 }
 QPushButton#ToolPill:hover {
-    background: #1A212B;
-    border-color: #2E3846;
-    color: #EDF0F4;
+    background: #1d212a;
+    border-color: #303747;
+    color: #e9ecf2;
 }
 QPushButton#ToolPill:pressed {
-    background: #232B37;
+    background: #262b36;
 }
 
 QFrame#NavBar {
-    background: #0E1218;
+    background: #0c0e12;
     border: none;
 }
 
 QFrame#ContentArea {
-    background: #0B0E14;
+    background: #0a0b0e;
     border: none;
 }
 
-/* ——— 字号六档（与浅色主题同一套，见 light.qss 里的说明）——— */
+/* ——— 字号五档（与浅色主题同一套，见 light.qss 里的说明）——— */
 QLabel#H1 {
     font-size: 20px;
     font-weight: 700;
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 QLabel#H2 {
     font-size: 16px;
     font-weight: 600;
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 QLabel#Body {
     font-size: 13px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QLabel#Caption {
     font-size: 12px;
-    color: #9AA4B2;
+    color: #a4acbc;
 }
 QLabel#Meta {
     /* 11 → 12px：圆体在小字号下圆弧会被压掉（见 light.qss 说明） */
     font-size: 12px;
-    color: #7A8390;
+    color: #7A8395;
 }
 QLabel#StatValue {
     font-family: "__APP_FONT__", "Microsoft YaHei UI", sans-serif;
     font-size: 26px;
     font-weight: 600;
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 QLabel#Badge {
     font-size: 12px;
     font-weight: 600;
-    color: #0B0E14;
-    background: #C8F751;
+    color: #0a0b0e;
+    background: #ff6a3d;
     border-radius: 4px;
     padding: 2px 6px;
 }
@@ -151,114 +152,114 @@ QLabel#Badge {
 QLabel#LiveChip {
     font-size: 12px;
     font-weight: 600;
-    color: #F2F4F8;
-    background: #1A212B;
+    color: #e9ecf2;
+    background: #1d212a;
     border-radius: 999px;
     padding: 3px 10px;
 }
 
 QPushButton {
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 8px;
     padding: 6px 14px;
-    color: #E6E9EF;
+    color: #e9ecf2;
     min-height: 20px;
 }
 QPushButton:focus {
-    border: 1px solid #C8F751;
-    color: #C8F751;
+    border: 1px solid #ff6a3d;
+    color: #ff6a3d;
 }
 QPushButton:hover {
-    border: 1px solid #C8F751;
-    color: #C8F751;
+    border: 1px solid #ff6a3d;
+    color: #ff6a3d;
 }
 QPushButton:pressed {
-    background: #1B2029;
+    background: #1d212a;
 }
 QPushButton:disabled {
-    color: #5A6270;
-    border: 1px solid #242A36;
-    background: #141821;
+    color: #525a68;
+    border: 1px solid #262b36;
+    background: #171a21;
 }
 
 /* 主操作：柠檬底 + 墨字（深底上这是全场最亮的一块，不用修饰就够突出） */
 QPushButton#Primary {
-    background: #C8F751;
-    color: #0B0E14;
-    border: 1px solid #C8F751;
+    background: #ff6a3d;
+    color: #0a0b0e;
+    border: 1px solid #ff6a3d;
     font-weight: 600;
 }
 QPushButton#Primary:focus {
-    border: 1px solid #0B0E14;
+    border: 1px solid #0a0b0e;
 }
 QPushButton#Primary:hover {
-    background: #D4FB6B;
-    border: 1px solid #D4FB6B;
-    color: #0B0E14;
+    background: #ff8a5f;
+    border: 1px solid #ff8a5f;
+    color: #0a0b0e;
 }
 QPushButton#Primary:pressed {
-    background: #BDEA3C;
-    border: 1px solid #BDEA3C;
+    background: #ff7a4f;
+    border: 1px solid #ff7a4f;
 }
 QPushButton#Primary:disabled {
-    /* ★ 2026-10-17 三次改版：禁用态原来是"暗橄榄绿"（#3E4726），
+    /* ★ 2026-10-17 三次改版：禁用态原来是"暗橄榄绿"（#4a2a1c），
        在深色下看着像一颗"坏掉的品牌按钮"——既有颜色又按不动。
        禁用就该**退出品牌色**：用中性面 + 淡字，一眼看出"还没轮到我"。 */
-    background: #1A212B;
-    color: #5D6673;
-    border: 1px solid #232B36;
+    background: #1d212a;
+    color: #5f6675;
+    border: 1px solid #262b36;
 }
 /* 平台登录按钮：中性胶囊（与浅色一致，深色下用 surface-2 抬一档） */
 QPushButton#PlatformChip {
-    background: #1A212B;
-    color: #C7CEDA;
-    border: 1px solid #232B36;
+    background: #1d212a;
+    color: #c9d0dc;
+    border: 1px solid #262b36;
     border-radius: 999px;
     padding: 5px 12px;
     min-height: 18px;
 }
 QPushButton#PlatformChip:focus {
-    border: 1px solid #C8F751;
-    color: #EDF0F4;
+    border: 1px solid #ff6a3d;
+    color: #e9ecf2;
 }
 QPushButton#PlatformChip:hover {
-    background: #232B37;
-    color: #EDF0F4;
-    border: 1px solid #2E3846;
+    background: #262b36;
+    color: #e9ecf2;
+    border: 1px solid #303747;
 }
 QPushButton#PlatformChip:pressed {
-    background: #26303D;
+    background: #262b36;
 }
 QPushButton#PlatformChip:disabled {
-    background: #12171F;
-    color: #55606F;
-    border: 1px solid #1A212B;
+    background: #121419;
+    color: #525a68;
+    border: 1px solid #1d212a;
 }
 /* 空态里的按钮：次级描边，悬停才露一点柠檬边。 */
 QPushButton#EmptyAction {
     background: transparent;
-    color: #EDF0F4;
-    border: 1px solid #2E3846;
+    color: #e9ecf2;
+    border: 1px solid #303747;
     border-radius: 999px;
     font-weight: 600;
     padding: 6px 16px;
 }
 QPushButton#EmptyAction:focus {
-    border: 1px solid #C8F751;
-    background: #1A212B;
+    border: 1px solid #ff6a3d;
+    background: #1d212a;
 }
 QPushButton#EmptyAction:hover {
-    background: #1A212B;
-    border: 1px solid #C8F751;
+    background: #1d212a;
+    border: 1px solid #ff6a3d;
 }
 QPushButton#EmptyAction:pressed {
-    background: #232B37;
+    background: #262b36;
 }
 
 /* ---------------------------------------------------------------------------
    ★ 侧栏分组标题（2026-10-17 P2：可折叠）
-   深色下「标签感」靠灰度差拉开：正文图标 #9AA4B2，hover 提亮到白。
+   深色下「标签感」靠灰度差拉开：正文图标 #a4acbc，hover 提亮到白。
    箭头同样由 main_window 画上去，吃当前主题色。
    --------------------------------------------------------------------------- */
 QPushButton#NavRoot {
@@ -266,19 +267,19 @@ QPushButton#NavRoot {
     border: none;
     border-radius: 6px;
     padding: 9px 9px 3px;
-    color: #9AA4B2;
+    color: #a4acbc;
     font-size: 12px;
     font-weight: 600;
     letter-spacing: .5px;
     text-align: left;
 }
 QPushButton#NavRoot:hover {
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 /* 当前所在的一级分组：靠文字提亮 + 字重区分，不画背景框（保持标签感） */
 QPushButton#NavRoot[current="true"] {
     border: none;
-    color: #F2F4F8;
+    color: #e9ecf2;
     font-weight: 700;
 }
 QFrame#NavGroupBody, QWidget#NavGroupBody {
@@ -289,28 +290,28 @@ QFrame#NavGroupBody, QWidget#NavGroupBody {
 /* ---------------------------------------------------------------------------
    ★ 命令面板 CmdPalette（2026-10-17 P2：Ctrl+K 功能搜索）
    深色下整块用官网 hero 墨色 + hairline 边框压在界面之上；
-   输入框用比卡片浅一档的 #141821 做出「凹进去」的感觉。
+   输入框用比卡片浅一档的 #171a21 做出「凹进去」的感觉。
    --------------------------------------------------------------------------- */
 QDialog#CmdPalette {
     background: transparent;
 }
 QFrame#CmdPanel {
-    background: #0E1218;
-    border: 1px solid #2A3140;
+    background: #0c0e12;
+    border: 1px solid #2c3242;
     border-radius: 12px;
 }
 QLineEdit#CmdInput {
-    background: #141821;
+    background: #171a21;
     border: 1px solid transparent;
     border-radius: 8px;
     /* ★ v2：左右留出放大镜 / Esc 键帽的位置，与浅色版一致。 */
     padding: 9px 52px 9px 38px;
     font-size: 12px;
-    color: #E6E9EF;
-    selection-background-color: #33471A;
+    color: #e9ecf2;
+    selection-background-color: #4a2a1c;
 }
 QLineEdit#CmdInput:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 QListWidget#CmdList {
     background: transparent;
@@ -323,21 +324,21 @@ QListWidget#CmdList::item {
     margin: 1px 0;
 }
 QListWidget#CmdList::item:selected {
-    background: #1B2410;
+    background: #2a1b16;
 }
 QLabel#CmdItemTitle {
     font-size: 13px;
-    color: #E6E9EF;
+    color: #e9ecf2;
     background: transparent;
 }
 QLabel#CmdItemGroup {
     font-size: 12px;
-    color: #6B7480;
+    color: #7A8395;
     background: transparent;
 }
 QLabel#CmdFoot {
     font-size: 12px;
-    color: #6B7480;
+    color: #7A8395;
     padding: 2px 4px 0;
     background: transparent;
 }
@@ -345,10 +346,10 @@ QLabel#CmdFoot {
 /* 导航项：左侧预留竖条位（深色主题下柠檬底已经够醒目，竖条留白即可） */
 QPushButton#NavItem {
     /* 组内入口卡片化（2026-11-25）：从「一条文字线」变成「一块可点的面」。
-       色值全部复用本文件已有令牌（#141821 输入面 / #313845 描边），
+       色值全部复用本文件已有令牌（#171a21 输入面 / #303747 描边），
        不引入新色，theme.py 的 restyle_tree 置换表无需同步。 */
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 10px;
     padding: 8px 3px;
     /* QSS 的 min-height 是「内容高度」，会再叠加上下 padding 与边框：
@@ -356,7 +357,7 @@ QPushButton#NavItem {
        分组容器挤扁、出现卡片互相压盖（实测 827px 需求 vs 760px 可用）。 */
     min-height: 20px;
     font-size: 12px;
-    color: #9AA4B2;
+    color: #a4acbc;
     text-align: center;
     /* 侧栏 252px：2 列每卡 102px，扣掉 20px 图标后要给「音视频转文本」
        这类 6 字标签留够宽度，spacing 收到 2px（12px 字号下实测 72px）。 */
@@ -365,40 +366,40 @@ QPushButton#NavItem {
 }
 /* 卡片有描边了，就不能再靠 border:none 免掉键盘焦点环（品牌门禁 K 段）。 */
 QPushButton#NavItem:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 QPushButton#NavItem:hover {
-    background: #1A1F28;
-    color: #F2F4F8;
+    background: #1d212a;
+    color: #e9ecf2;
 }
 /* 选中态（2026-10-17 二次改版：从「整条柠檬实心」改成「淡填充 + 柠檬指示条」）
    整条实心柠檬的问题：侧栏像被荧光笔划了一道，亮得刺眼，反而看不出内容区
    的重点在哪。苹果 / Linear / Raycast 的深色侧栏选中都是"轻轻染一层"，
    靠左侧一道细条 + 文字提亮来定位。柠檬在这里仍然是唯一的彩色信号。 */
 QPushButton#NavItem:checked {
-    background: #18202A;
-    border-left: 3px solid #C8F751;
-    color: #EDF0F4;
+    background: #1d212a;
+    border-left: 3px solid #ff6a3d;
+    color: #e9ecf2;
     font-weight: 600;
 }
 QPushButton#NavItem:checked:hover {
-    background: #1D2631;
-    color: #EDF0F4;
+    background: #1d212a;
+    color: #e9ecf2;
 }
 
 QLineEdit {
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 8px;
     padding: 6px 10px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QLineEdit:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 QLineEdit:disabled {
-    background: #0E1218;
-    color: #5A6270;
+    background: #0c0e12;
+    color: #525a68;
 }
 
 /* 多行输入框：以前只给 #LogPanel 写过样式，普通 QPlainTextEdit
@@ -406,36 +407,36 @@ QLineEdit:disabled {
    而全局文字色是浅灰 —— 深色主题下就是「白底白字」，一个字看不见。
    2026-10-17 截图核对进度条时顺带发现。 */
 QPlainTextEdit, QTextEdit {
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 8px;
     padding: 6px 10px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QPlainTextEdit:focus, QTextEdit:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 
 QTableWidget {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 8px;
-    gridline-color: #1E2430;
-    selection-background-color: #2C3720;
+    gridline-color: #1e2229;
+    selection-background-color: #33201a;
 }
 QHeaderView::section {
     background: transparent;
     border: none;
-    border-bottom: 1px solid #232B36;
+    border-bottom: 1px solid #262b36;
     padding: 9px 10px;
-    color: #6A7280;
+    color: #7A8395;
     font-size: 12px;
     font-weight: 600;
 }
 /* 注：表头对齐不在这里设（QSS 的 text-align 对 QHeaderView::section 无效），
    实际在 main_window._tune_tables() 里调 setDefaultAlignment()。 */
 QTableWidget::item:selected {
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 /* 单元格左右内边距跟表头保持一致（都是 10px），否则表头比正文往右缩进 */
 QTableWidget::item, QListView::item, QTreeWidget::item {
@@ -445,30 +446,30 @@ QTableWidget::item, QListView::item, QTreeWidget::item {
 
 QProgressBar {
     border: none;
-    background: #242A36;
+    background: #262b36;
     border-radius: 3px;
     min-height: 6px;
     max-height: 6px;
     text: none;
 }
 QProgressBar::chunk {
-    background: #C8F751;
+    background: #ff6a3d;
     border-radius: 3px;
 }
 
 QComboBox {
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 8px;
     /* 右侧留出箭头的位置，否则长文案会一直排到箭头底下 */
     padding: 5px 28px 5px 10px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QComboBox:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 /* 下拉箭头：深色主题必须单独喂一张浅灰的图 —— 浅色那张 #5B6472
-   压在 #141821 上基本看不见（见 tools/gen_check_icon.py 的说明）。 */
+   压在 #171a21 上基本看不见（见 tools/gen_check_icon.py 的说明）。 */
 QComboBox::drop-down {
     border: none;
     width: 22px;
@@ -481,8 +482,8 @@ QComboBox::down-arrow {
     height: 12px;
 }
 QComboBox QAbstractItemView {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 10px;
     padding: 4px;
     outline: none;
@@ -491,15 +492,15 @@ QComboBox QAbstractItemView::item {
     min-height: 26px;
     padding: 5px 8px;
     border-radius: 6px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QComboBox QAbstractItemView::item:hover {
-    background: #242A36;
-    color: #C8F751;
+    background: #262b36;
+    color: #ff6a3d;
 }
 QComboBox QAbstractItemView::item:selected {
-    background: #2C3720;
-    color: #C8F751;
+    background: #33201a;
+    color: #ff6a3d;
 }
 
 /* —— 复选框 ——
@@ -512,26 +513,26 @@ QCheckBox {
     /* ★ 2026-10-26：原来只设了 spacing，文字色靠调色板继承 —— 在折叠面板
        （DisclosurePanel）这种深一档的表面里就掉到几乎看不清。显式给一个
        正文灰，跟 QLabel#Body 同档，别让它比背景亮不了多少。 */
-    color: #C8CFDA;
+    color: #c9d0dc;
 }
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
-    border: 1px solid #454E5E;
+    border: 1px solid #3d4452;
     border-radius: 4px;
-    background: #141821;
+    background: #171a21;
 }
 QCheckBox::indicator:hover {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 QCheckBox::indicator:checked {
-    background: #C8F751;
-    border: 1px solid #C8F751;
+    background: #ff6a3d;
+    border: 1px solid #ff6a3d;
     image: url("__CHECK_ICON_DARK__");
 }
 QCheckBox::indicator:checked:hover {
-    background: #D4FB6B;
-    border: 1px solid #D4FB6B;
+    background: #ff8a5f;
+    border: 1px solid #ff8a5f;
 }
 
 /* 表格行内勾选框（视频下载页「选择」列用的是 item 的 checkState） */
@@ -539,14 +540,14 @@ QTableWidget::indicator,
 QTableView::indicator {
     width: 16px;
     height: 16px;
-    border: 1px solid #454E5E;
+    border: 1px solid #3d4452;
     border-radius: 4px;
-    background: #141821;
+    background: #171a21;
 }
 QTableWidget::indicator:checked,
 QTableView::indicator:checked {
-    background: #C8F751;
-    border: 1px solid #C8F751;
+    background: #ff6a3d;
+    border: 1px solid #ff6a3d;
     image: url("__CHECK_ICON_DARK__");
 }
 
@@ -564,12 +565,12 @@ QScrollBar:vertical {
     background: transparent;
 }
 QScrollBar::handle:vertical {
-    background: #313845;
+    background: #303747;
     border-radius: 5px;
     min-height: 30px;
 }
 QScrollBar::handle:vertical:hover {
-    background: #454E5E;
+    background: #3d4452;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
@@ -580,12 +581,12 @@ QScrollBar:horizontal {
     background: transparent;
 }
 QScrollBar::handle:horizontal {
-    background: #313845;
+    background: #303747;
     border-radius: 5px;
     min-width: 30px;
 }
 QScrollBar::handle:horizontal:hover {
-    background: #454E5E;
+    background: #3d4452;
 }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0px;
@@ -599,8 +600,8 @@ QTabWidget::pane {
    ★ 弹出菜单（2026-10-17 新增，浅色主题同款；补齐最后的「系统原生」接缝）
    --------------------------------------------------------------------------- */
 QMenu {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 10px;
     padding: 6px;
 }
@@ -608,20 +609,20 @@ QMenu::item {
     padding: 7px 26px 7px 12px;
     border-radius: 6px;
     background: transparent;
-    color: #E6E9EF;
+    color: #e9ecf2;
     font-size: 13px;
 }
 QMenu::item:selected {
-    background: #2C3720;
-    color: #C8F751;
+    background: #33201a;
+    color: #ff6a3d;
 }
 QMenu::item:disabled {
-    color: #5A6270;
+    color: #525a68;
     background: transparent;
 }
 QMenu::separator {
     height: 1px;
-    background: #242A36;
+    background: #262b36;
     margin: 5px 8px;
 }
 QMenu::indicator {
@@ -642,92 +643,92 @@ QMenuBar::item {
     background: transparent;
 }
 QMenuBar::item:selected {
-    background: #1A1F28;
+    background: #1d212a;
 }
 
 QToolTip {
-    background: #1A1F28;
-    color: #E6E9EF;
-    border: 1px solid #313845;
+    background: #1d212a;
+    color: #e9ecf2;
+    border: 1px solid #303747;
     border-radius: 6px;
     padding: 6px 10px;
     font-size: 12px;
 }
 
 QPlainTextEdit#LogPanel {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 8px;
     padding: 8px;
-    color: #B9C0CC;
+    color: #bfc6d4;
     font-family: "Cascadia Code", "Consolas", "Microsoft YaHei UI", monospace;
     font-size: 12px;
 }
 
 QListWidget {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 8px;
     padding: 4px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QListWidget::item {
     padding: 6px 8px;
     border-radius: 6px;
 }
 QListWidget::item:hover {
-    background: #1A1F28;
+    background: #1d212a;
 }
 QListWidget::item:selected {
-    background: #2C3720;
-    color: #C8F751;
+    background: #33201a;
+    color: #ff6a3d;
 }
 
 /* —— 页面顶部引导条 ——
    与浅色同步去掉柠檬底：它常驻每一页顶部，一块荧光绿会让整屏看着"一直在报警"。
    深色下用 surface-1 加 hairline 就够分层，文字走亮灰。 */
 QFrame#GuideBanner {
-    background: #141A21;
-    border: 1px solid #232B36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 12px;
 }
 QLabel#GuideTitle {
-    color: #EDF0F4;
+    color: #e9ecf2;
     font-size: 13px;
     font-weight: 600;
     line-height: 1.6;
 }
 QLabel#GuideStep {
-    color: #C3CAD6;
+    color: #c9d0dc;
     font-size: 12px;
     line-height: 1.65;
 }
 QLabel#GuideTip {
-    color: #9AA4B2;
+    color: #a4acbc;
     font-size: 12px;
     line-height: 1.65;
 }
 QPushButton#GhostLink {
     background: transparent;
     border: none;
-    color: #C8F751;
+    color: #ff6a3d;
     padding: 4px 6px;
     min-height: 18px;
     font-weight: 600;
 }
 QPushButton#GhostLink:hover {
-    color: #D4FB6B;
+    color: #ff8a5f;
     text-decoration: underline;
 }
 QPushButton#GhostIcon {
     background: transparent;
     border: none;
-    color: #5A6270;
+    color: #525a68;
     font-size: 13px;
     padding: 0;
 }
 QPushButton#GhostIcon:hover {
-    color: #F2F4F8;
+    color: #e9ecf2;
 }
 
 /* ---------------------------------------------------------------------------
@@ -739,18 +740,18 @@ QFrame#EmptyHint {
     border: none;
 }
 QLabel#EmptyGlyph {
-    background: #1B2410;
+    background: #2a1b16;
     border-radius: 20px;
 }
 QLabel#EmptyTitle {
     font-size: 16px;
     font-weight: 600;
-    color: #E6E9EF;
+    color: #e9ecf2;
     background: transparent;
 }
 QLabel#EmptyBody {
     font-size: 13px;
-    color: #9AA4B2;
+    color: #a4acbc;
     background: transparent;
 }
 
@@ -759,8 +760,8 @@ QLabel#EmptyBody {
    深色下三档语义的底色都要压暗，只用边框和标题字提亮出语义。
    --------------------------------------------------------------------------- */
 QFrame#AlertBar {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 10px;
 }
 QFrame#AlertBar[level="warn"] {
@@ -772,8 +773,8 @@ QFrame#AlertBar[level="danger"] {
     border: 1px solid #4A2226;
 }
 QFrame#AlertBar[level="info"] {
-    background: #1B2410;
-    border: 1px solid #33471A;
+    background: #2a1b16;
+    border: 1px solid #4a2a1c;
 }
 QLabel#AlertTitle {
     font-size: 13px;
@@ -785,92 +786,95 @@ QLabel#AlertBody {
     line-height: 1.6;
 }
 QPushButton#AlertAction {
-    background: #141821;
-    border: 1px solid #313845;
+    background: #171a21;
+    border: 1px solid #303747;
     border-radius: 8px;
     padding: 5px 12px;
     font-size: 12px;
     font-weight: 600;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QPushButton#AlertAction:focus {
-    border: 1px solid #C8F751;
+    border: 1px solid #ff6a3d;
 }
 QPushButton#AlertAction:hover {
-    border: 1px solid #C8F751;
-    color: #C8F751;
+    border: 1px solid #ff6a3d;
+    color: #ff6a3d;
 }
 
 /* —— 破坏性按钮：深色卡面 + 红字红边，与主操作（柠檬实心）分层 —— */
 QPushButton#Danger {
-    background: #141821;
+    background: #171a21;
     border: 1px solid #5C2626;
     border-radius: 8px;
-    color: #F08080;
+    color: #ff8f99;
     padding: 6px 14px;
     min-height: 20px;
 }
 QPushButton#Danger:focus {
-    border: 1px solid #F08080;
+    border: 1px solid #ff8f99;
 }
 QPushButton#Danger:hover {
     background: #2A1618;
-    border: 1px solid #C42B2B;
-    color: #F5A5A5;
+    border: 1px solid #b8383f;
+    color: #ffb3ba;
 }
 QPushButton#Danger:pressed {
     background: #3A1E20;
 }
 QPushButton#Danger:disabled {
-    color: #5A6270;
-    border: 1px solid #242A36;
-    background: #141821;
+    color: #525a68;
+    border: 1px solid #262b36;
+    background: #171a21;
 }
 
 /* —— 「使用教程」对话框 —— */
 QDialog#GuideDialog {
-    background: #0B0E14;
+    background: #0a0b0e;
+}
+QDialog#PromptDialog {
+    background: #0a0b0e;
 }
 QLabel#TutorialTitle {
-    color: #F2F4F8;
+    color: #e9ecf2;
     font-size: 20px;
     font-weight: 700;
 }
 QLabel#TutorialSub {
-    color: #9AA4B2;
+    color: #a4acbc;
     font-size: 12px;
 }
 QListWidget#TutorialNav {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 8px;
     padding: 4px;
-    color: #E6E9EF;
+    color: #e9ecf2;
 }
 QTextBrowser#TutorialBody {
-    background: #141821;
-    border: 1px solid #242A36;
+    background: #171a21;
+    border: 1px solid #262b36;
     border-radius: 8px;
     padding: 8px;
-    color: #C3CAD6;
+    color: #c9d0dc;
     font-size: 13px;
 }
 
 /* —— 通用次级窗口（2026-11-18）：把当前页弹出去独立看 —— */
 QDialog#SubWindow {
-    background: #0B0E14;
+    background: #0a0b0e;
 }
 QFrame#SubWindowHead {
-    background: #141821;
-    border-bottom: 1px solid #242A36;
+    background: #171a21;
+    border-bottom: 1px solid #262b36;
 }
 QLabel#SubWindowTitle {
-    color: #F2F4F8;
+    color: #e9ecf2;
     font-size: 16px;
     font-weight: 600;
 }
 QPushButton#SubWindowClose {
-    color: #9AA4B2;
+    color: #a4acbc;
     background: transparent;
     border: none;
     border-radius: 6px;
@@ -878,11 +882,11 @@ QPushButton#SubWindowClose {
     padding: 2px 8px;
 }
 QPushButton#SubWindowClose:hover {
-    color: #F2F4F8;
-    background: #1A1F28;
+    color: #e9ecf2;
+    background: #1d212a;
 }
 QScrollArea#SubWindowScroll {
-    background: #0B0E14;
+    background: #0a0b0e;
     border: none;
 }
 
@@ -893,7 +897,7 @@ QScrollArea#SubWindowScroll {
 QLabel#SectionLabel {
     font-size: 12px;
     font-weight: 600;
-    color: #9AA4B2;
+    color: #a4acbc;
 }
 
 /* ---------------------------------------------------------------------------
@@ -904,13 +908,13 @@ QLabel#StatusPill {
     font-weight: 600;
     padding: 3px 10px;
     border-radius: 15px;
-    background: #1A212B;
-    color: #9AA4B2;
+    background: #1d212a;
+    color: #a4acbc;
     border: 1px solid transparent;
 }
-QLabel#StatusPill[tone="ok"]   { background: #16281F; color: #5EE39A; }
-QLabel#StatusPill[tone="acid"] { background: #202A18; color: #C8F751; }
-QLabel#StatusPill[tone="warn"] { background: #2A2312; color: #F5C044; }
-QLabel#StatusPill[tone="bad"]  { background: #2B1818; color: #F87171; }
-QTableWidget::item:hover:!selected { background: #1B2410; }
-QTreeWidget::item:hover:!selected  { background: #1B2410; }
+QLabel#StatusPill[tone="ok"]   { background: #14301f; color: #3ddc97; }
+QLabel#StatusPill[tone="acid"] { background: #2a1b16; color: #ff6a3d; }
+QLabel#StatusPill[tone="warn"] { background: #2A2312; color: #f3c453; }
+QLabel#StatusPill[tone="bad"]  { background: #2B1818; color: #ff8f99; }
+QTableWidget::item:hover:!selected { background: #2a1b16; }
+QTreeWidget::item:hover:!selected  { background: #2a1b16; }

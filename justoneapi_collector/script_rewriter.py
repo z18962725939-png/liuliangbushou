@@ -961,7 +961,8 @@ def rewrite(source: str, spec: RewriteSpec, api_keys: dict[str, str] | None = No
             timeout: float = 150.0,
             progress: Callable[[int, int, str], None] | None = None,
             should_stop: Callable[[], bool] | None = None,
-            segments: list | None = None) -> RewriteResult:
+            segments: list | None = None,
+            settings: dict | None = None) -> RewriteResult:
     """按 spec 生成若干版仿写稿。
 
     串行生成：一次仿写通常只要 1~3 版，并发省下的时间有限，
@@ -970,13 +971,15 @@ def rewrite(source: str, spec: RewriteSpec, api_keys: dict[str, str] | None = No
     segments：原文的时间轴片段（从视频语音转写来的才有）。传进来之后
     「实测口播时长 / 真实语速 / 节奏」会一起进提示词，模型才知道该写到多长、
     钩子该塞在第几秒 —— 这几个数是纯文本永远猜不出来的。
+    settings：本机设置。只有「自定义接口」用得上（地址与模型名存在设置里），
+    不传就只认内置引擎表。
     """
     result = RewriteResult(spec=spec, engine=spec.engine, source=source or "",
                            started_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
     g = spec.genre_spec
     result.analysis = analyze_source(source, g.wps, segments) if source else None
 
-    eng = gm.ENGINE_SPECS.get(spec.engine)
+    eng = gm.get_engine(spec.engine, settings)
     if eng is None:
         result.errors.append(f"未知引擎：{spec.engine}")
         return result
@@ -984,8 +987,19 @@ def rewrite(source: str, spec: RewriteSpec, api_keys: dict[str, str] | None = No
         result.errors.append(f"{eng.label} 通道当前版本未开放，请先用 DeepSeek / Kimi")
         return result
     if not (api_keys or {}).get(spec.engine, "").strip():
-        result.errors.append(f"未填写 {eng.label} 的接口 Key，一个字也生成不出来")
-        return result
+        if spec.engine != gm.CUSTOM_KEY:
+            result.errors.append(f"未填写 {eng.label} 的接口 Key，一个字也生成不出来")
+            return result
+        # 自定义接口：本机服务不要 Key，但地址和模型名必须先填对
+        if not eng.base_url.strip():
+            result.errors.append("未填写接口地址（形如 https://api.xxx.com/v1）")
+            return result
+        if not eng.model.strip():
+            result.errors.append("未填写模型名（接口文档里 model 那一栏的值）")
+            return result
+        if not gm.is_local_url(eng.base_url):
+            result.errors.append(f"未填写 {eng.label} 的接口 Key（本机服务可留空）")
+            return result
 
     versions = max(1, min(int(spec.versions or 1), 5))
     base_temp = TEMPERATURES.get(spec.temperature, 1.0)
@@ -1180,7 +1194,8 @@ def export_excel(result: RewriteResult, path: str | Path) -> Path:
     # 1) 概览
     ws = wb.active
     ws.title = "概览"
-    eng = gm.ENGINE_SPECS.get(result.engine)
+    # 自定义接口的显示名由 get_engine 兜住，内置引擎照旧查表
+    eng = gm.get_engine(result.engine)
     overview = [
         ["产品 / 品牌", spec.product or "-"],
         ["体裁", f"{g.label}（{g.desc}）"],

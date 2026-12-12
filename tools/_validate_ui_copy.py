@@ -208,7 +208,7 @@ if guide_tree is not None:
             elif name == "GUIDE_CONTENT" and isinstance(value, dict):
                 content_keys = {str(k) for k in value}
     legal = set(order) | content_keys
-    check("教程合法键集合可读（GUIDE_ORDER + GUIDE_CONTENT）", len(legal) >= 18,
+    check("教程合法键集合可读（GUIDE_ORDER + GUIDE_CONTENT）", len(legal) >= 9,
           "【修】GUIDE_ORDER / GUIDE_CONTENT 必须是模块级字面量，别改成运行时拼接。")
     check("GUIDE_ORDER 每个键都有教程内容", set(order) <= content_keys,
           "【修】补齐 GUIDE_CONTENT 缺的键："
@@ -216,12 +216,18 @@ if guide_tree is not None:
           + "；否则引导条会静默降级成通用话术。")
 
 live = _live_page_modules()
-check("页面注册表可读（在线页面模块清单）", len(live) >= 15,
+# ★ 2026-12-02：选题挖掘 / 关键词抓取 / 复盘监控已下线，在册页面收敛到
+#   工作台 / 文案仿写 / 视频下载 / 视频号解析 / 评论区截流 / 设置（6 个），
+#   这里按当前在册页面数判「都能读到 module」，不再沿用旧的 9 页阈值。
+check("页面注册表可读（在线页面模块清单）", len(live) >= 6,
       "【修】gui_qt/page_registry.py 的 PAGES 必须保留 module= 字段。")
 
 calls = _guide_banner_calls()
-check("gui_qt/pages 下扫到 guide_banner 调用", len(calls) >= 15,
-      "【修】页面引导条要么被误删，要么换了工厂函数名，请同步更新本门禁。")
+missing_banner = sorted(m for m in live if m != "home_page"
+                        and not any(f[:-3] == m for f, _l, _k in calls))
+check("gui_qt/pages 下在线页面都挂了引导条", bool(calls) and not missing_banner,
+      "【修】页面引导条要么被误删，要么换了工厂函数名，请同步更新本门禁。缺："
+      + "、".join(missing_banner))
 
 bad: list[str] = []
 for fname, lineno, key in calls:
@@ -236,12 +242,9 @@ check("在线页面的 guide_banner 常量键全部合法", not bad,
       "（如「GEO 优化」→「GEO 监测」）；官网产品名不许带进 GUI。命中："
       + "；".join(bad))
 
-geo_keys = [k for f, _l, k in calls if f == "geo_page.py"]
-check("geo_page.py 引导条键是「GEO 监测」",
-      "GEO 监测" in geo_keys and "GEO 优化" not in geo_keys,
-      "【修】geo_page.py 的 guide_banner 参数改回「GEO 监测」，当前："
-      + "、".join(str(k) for k in geo_keys))
-
+# ★ 2026-11-30：GEO 页已下线，原先「geo_page.py 的引导条键必须是 GEO 监测」
+#   这条没有落点可查，改成只看下面这条「GUI 侧不许出现官网产品名」——
+#   它覆盖所有页面文件，比单查一页更宽。
 geo_opt_files = [os.path.basename(p) for p in _page_files()
                  if "GEO 优化" in read(os.path.relpath(p, ROOT).replace("\\", "/"))]
 check("gui_qt/pages 下不再出现官网产品名「GEO 优化」", not geo_opt_files,

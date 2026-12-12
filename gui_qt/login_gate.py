@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QVBoxLayout, QWidget)
 
 import justoneapi_collector.browser_login as bl
+import justoneapi_collector.branding as branding
 
 # --------------------------------------------------------------------------
 # 常量
@@ -243,8 +244,12 @@ class LoginGateDialog(QDialog):
         self._logged_in = False
         self._skipped = False
         self._worker = None
-        self._app_data_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "流量捕手"
+        self._app_data_dir = branding.app_data_dir()
         self.setWindowTitle("流量捕手 · 登录")
+        # ★ 2026-12-07：沿用全局次级窗口样式。此前没设 objectName，
+        #   在 Windows 深色模式下窗口底色是深的，而标题又写死 #111827，
+        #   等于深底深字看不清。
+        self.setObjectName("SubWindow")
         self.setModal(True)
         self.setFixedSize(540, 400)
         self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
@@ -257,13 +262,13 @@ class LoginGateDialog(QDialog):
         root.setSpacing(12)
 
         title = QLabel("请先登录抖音账号")
-        title.setStyleSheet("font-size:20px;font-weight:700;color:#111827;")
+        title.setStyleSheet("font-size:20px;font-weight:700;")
         root.addWidget(title)
 
         sub = QLabel("用你自己的抖音账号登录后，抓作品、解析视频都走账号直连通道，"
                      "不消耗接口额度，成功率也更高。")
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size:13px;color:#4B5563;")
+        sub.setStyleSheet("font-size:13px;")
         root.addWidget(sub)
 
         for line in ("· 一次登录长期有效，下次打开软件不用重复扫码",

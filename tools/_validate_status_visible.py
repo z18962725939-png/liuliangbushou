@@ -46,20 +46,16 @@ from PySide6.QtWidgets import QApplication, QScrollArea, QFrame   # noqa: E402
 from PySide6.QtCore import Qt                                     # noqa: E402
 from gui_qt.theme import apply_theme                               # noqa: E402
 from gui_qt.pages._base import AppContext, StatusLine              # noqa: E402
+from gui_qt import page_registry as _registry                      # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 apply_theme(app, "light")
 
-MODULES = [
-    ("collect_page", "CollectPage"), ("batch_page", "BatchPage"),
-    ("keyword_page", "KeywordPage"), ("video_download_page", "VideoDownloadPage"),
-    ("live_page", "LivePage"), ("topic_page", "TopicPage"),
-    ("competitor_page", "CompetitorPage"), ("comment_page", "CommentPage"),
-    ("geo_page", "GeoPage"), ("watch_page", "WatchPage"),
-    ("report_page", "ReportPage"), ("script_page", "ScriptPage"),
-    ("transcribe_page", "TranscribePage"), ("trend_page", "TrendPage"),
-    ("settings_page", "SettingsPage"), ("drama_page", "DramaPage"),
-]
+# ★ 2026-11-30：清单从页面注册表派生 —— 页面集收敛后，写死清单会漏掉真实页面、
+#   又会去构造已删页面（直接 ModuleNotFoundError）。collect / batch 两个历史页
+#   文件仍在（只是不在导航里），照样查，它们的重复创建断言不能丢。
+MODULES = [(p.module, p.cls) for p in _registry.PAGES]
+MODULES += [("collect_page", "CollectPage"), ("batch_page", "BatchPage")]
 
 keep_alive = []          # 避免 Python/Qt 双重释放导致离屏段错误
 built = 0
@@ -101,15 +97,21 @@ for mod, cls in MODULES:
         check(f"{mod}: 状态栏 y={y} 在内容流内 [0,{page_h})",
               0 <= y < max(page_h, min_h))
         # C：短页（无需滚动）必须真的落在 760 视口内 —— 这是「点了没反应」的核心判据
-        if min_h <= 760:
-            check(f"{mod}: 短页(min={min_h}) 状态栏 y={y} < 760", y < 760)
+        # ★ 2026-12-07：判「要不要滚动」只能看页面实高。原先用 layout 的
+        #   minimumSize 当代理，它不含换行 QLabel 的 heightForWidth（公众号页
+        #   的计费说明 3 行、页头副标题两行都不计入），会把可滚动的正常长页
+        #   误判成短页。页高 > 760 说明滚动条能给到，状态栏滚一下就能看见。
+        if page_h <= 760:
+            check(f"{mod}: 短页(h={page_h}) 状态栏 y={y} < 760", y < 760)
         else:
-            print(f"  [长页] {mod}: min={min_h} 可滚动，y={y} 允许超出视口")
+            print(f"  [长页] {mod}: h={page_h} 可滚动，y={y} 允许超出视口")
         sa.hide()
     except Exception as e:                              # noqa: BLE001
         check(f"{mod}: 构造未抛异常", False, f"{type(e).__name__}: {e}")
 
-check("至少覆盖 12 个页面", built >= 12, f"实际 {built}")
+# 工作台 / 视频下载两页没有 StatusLine（用状态卡 / 进度区），其余都要覆盖到
+check(f"覆盖到状态栏的页面不少于 {len(MODULES) - 2} 个", built >= len(MODULES) - 2,
+      f"实际 {built} / 清单 {len(MODULES)}")
 
 print("=" * 66)
 print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")

@@ -17,8 +17,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ._base import (StatusLine, Worker, _feature_ok, confirm_destructive, connect_guarded,
-                    danger_button, guide_banner, page_title, vertical_card)
+from ._base import (CardBox, StatusLine, Worker, _feature_ok, confirm_destructive,
+                    connect_guarded, danger_button, guide_banner, page_title)
+from gui_qt.widgets.stat import BigNumber
 # ★ 2026-10-31 重建补回：这行 import 在源码重建时丢失，页面一打开就
 #   NameError（进度条全项目统一用 FlowProgressBar，见 widgets/progress.py）。
 from gui_qt.widgets.progress import FlowProgressBar
@@ -26,6 +27,13 @@ from gui_qt.widgets.progress import FlowProgressBar
 from gui_qt.widgets.region_picker import RegionPicker
 # TikTok 直播适配层（代理探测 / handle 判别）；打包 spec 已登记该模块
 from justoneapi_collector import tiktok_live
+
+# ★ 2026-11-28 真机事故钉死：录制引擎（LiveMonitor）save_dir=None 时用的默认子目录。
+#   界面在配置为空时绝不能另算一套默认值 —— 以前这里写「流量捕手直播」，
+#   引擎写「JustOneAPILiveRecordings」，结果客户录了 4 小时 8.9GB 却以为没录到：
+#   「打开保存目录」打开的是空目录，「录制历史」一条都不显示。
+#   常量值由门禁 _validate_live_save_dir.py 与 LiveMonitor.SAVE_SUBDIR 交叉校验。
+_ENGINE_DEFAULT_SUBDIR = "JustOneAPILiveRecordings"
 
 
 def _short_fail_reason(msg: str) -> str:
@@ -58,6 +66,7 @@ class LivePage(QWidget):
         super().__init__()
         self.ctx = ctx
         self._blink = True
+        self._mode = "light"
         self._build_ui()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -67,16 +76,40 @@ class LivePage(QWidget):
     def _build_ui(self):
         self._region_keys = []          # 进行中的区域录制 key 列表（停止用）
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(12)
-        root.addWidget(page_title("直播监控"))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("直播监控")
+        self._head.add_action(guide_banner("直播监控", self))
+        root.addWidget(self._head)
 
-        # 页面使用引导条（替代原先藏在卡片底部的一行小字提示）
-        root.addWidget(guide_banner("直播监控", self))
+        # ---------- KPI 行（设计稿：页头下先四格数字） ----------
+        krow = QWidget()
+        krow.setStyleSheet("background:transparent;")
+        kh = QHBoxLayout(krow)
+        kh.setContentsMargins(0, 0, 0, 0)
+        kh.setSpacing(16)
+        self.kpi_tasks = BigNumber("监控任务", "0", unit="个",
+                                   mode=self._mode, size=25, boxed=True)
+        self.kpi_rec = BigNumber("正在录制", "0", unit="个",
+                                 mode=self._mode, size=25, boxed=True)
+        self.kpi_hist = BigNumber("录制文件", "0", unit="个",
+                                  mode=self._mode, size=25, boxed=True)
+        self.kpi_ff = BigNumber("ffmpeg", "检测中",
+                                mode=self._mode, size=25, boxed=True)
+        for c in (self.kpi_tasks, self.kpi_rec, self.kpi_hist, self.kpi_ff):
+            kh.addWidget(c, 1)
+        root.addWidget(krow)
+        self._kpis = [self.kpi_tasks, self.kpi_rec, self.kpi_hist, self.kpi_ff]
+
+        # 页面使用引导：挂在页头右上角（不再单独占一整行）
+        # （入口在 page_title 那一行挂到右上角，这里不再 addWidget）
 
         # 顶部输入
-        top, top_l = vertical_card(
-            "粘贴抖音 / TikTok 直播间链接 → 点「添加监控」；正在直播时会自动开始录制", self)
+        top = CardBox("添加监控", "粘贴直播间链接，在播即录")
+        top_l = top.body()
+        top_l.setSpacing(10)
         r1 = QHBoxLayout()
         r1.addWidget(QLabel("昵称/链接："))
         self.input = QLineEdit()
@@ -85,7 +118,10 @@ class LivePage(QWidget):
         connect_guarded(self.input.returnPressed, self._add,
                         on_error=self._slot_failed, label="添加监控")
         r1.addWidget(self.input, 1)
-        b_add = QPushButton("添加监控"); b_add.setObjectName("Primary")
+        b_add = QPushButton("添加监控")
+        # ★ 2026-12-07：本卡已有「开始监控」这颗主色按钮，同一张卡里两颗
+        #   实心橙按钮会互相抢（截图里像两个并列的主操作）。添加走次级描边，
+        #   主色只留给「开始监控」。
         b_add.setToolTip("添加后会立刻检查一次是否正在直播，在播则自动开始录制")
         # ★ 2026-11-05：主动作也走 connect_guarded —— 打包版没有控制台，
         #   槽里一个 TypeError 就会变成客户嘴里的「按钮点了没反应」。
@@ -158,7 +194,9 @@ class LivePage(QWidget):
         root.addWidget(top)
 
         # 保存目录 + 录制控制
-        mid, mid_l = vertical_card("录制", self)
+        mid = CardBox("录制与目录", "ffmpeg 拉流")
+        mid_l = mid.body()
+        mid_l.setSpacing(10)
         sdir_row = QHBoxLayout()
         sdir_row.addWidget(QLabel("录制保存目录："))
         self.save_dir = QLineEdit(str(self._default_dir()))
@@ -229,7 +267,9 @@ class LivePage(QWidget):
         #   这里扫目录列成表，双击/按钮用系统默认播放器打开，补上「回放」这半条路。
         #   ★ 放在「监控目标」上方：回放是客户点进这页的高频目的（我录的东西
         #     哪去了），监控目标属配置区、低频。放下面会被空态撑到首屏外。
-        hist, hist_l = vertical_card("录制历史（双击用系统播放器打开）", self)
+        hist = CardBox("录制历史", "双击用系统播放器打开")
+        hist_l = hist.body()
+        hist_l.setSpacing(10)
         self.hist_table = QTableWidget(0, 3)
         self.hist_table.setHorizontalHeaderLabels(["文件名", "大小", "录制时间"])
         self.hist_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -259,7 +299,10 @@ class LivePage(QWidget):
         root.addWidget(hist)
 
         # 目标表格
-        tb, tb_l = vertical_card("监控目标", self)
+        tb = CardBox("监控目标", "")
+        tb.set_hint("")
+        tb_l = tb.body()
+        tb_l.setSpacing(10)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
             ["博主昵称", "来源", "直播状态", "房间ID", "录制状态", "录制时长", "备注"])
@@ -289,7 +332,16 @@ class LivePage(QWidget):
 
     # ----------------------------------------------------------------
     def _default_dir(self):
-        """录制保存目录：优先用设置里保存的，否则用桌面默认目录。"""
+        """录制保存目录：与录制引擎保持单一真相源，绝不另算一套默认值。
+
+        优先级：① 引擎实际在写的目录（dm.save_dir）→ ② 用户设置 → ③ 引擎默认常量。
+        ★ 2026-11-28：③ 以前是「桌面/流量捕手直播」，而 LiveMonitor(save_dir=None)
+          用的是「桌面/JustOneAPILiveRecordings」，两处不一致导致「录到了却找不到」。
+        """
+        dm = self._daemon()
+        actual = getattr(dm, "save_dir", None) if dm is not None else None
+        if actual:
+            return Path(actual)
         saved = str(self.ctx.get_setting("lm_save_dir") or "").strip()
         if saved:
             try:
@@ -297,7 +349,16 @@ class LivePage(QWidget):
                 return Path(saved)
             except OSError:
                 pass
-        root = Path.home() / "Desktop" / "流量捕手直播"
+        # 引擎默认目录常量是唯一真相源；局部 import，避免顶层拉起重模块
+        try:
+            from justoneapi_collector.live_monitor import LiveMonitor
+            subdir = LiveMonitor.SAVE_SUBDIR
+        except Exception:                                       # noqa: BLE001
+            subdir = _ENGINE_DEFAULT_SUBDIR
+        desktop = Path.home() / "Desktop"
+        if not desktop.exists():
+            desktop = Path.home()
+        root = desktop / subdir
         try:
             root.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -311,9 +372,19 @@ class LivePage(QWidget):
         return Path(raw) if raw else Path(self._default_dir())
 
     def _refresh_history(self):
-        """扫保存目录，把可回放的 mp4 列进历史表。只读，不动任何文件。"""
-        from justoneapi_collector.record_history import scan_recordings
-        items = scan_recordings(self._history_dir())
+        """扫保存目录，把可回放的 mp4 列进历史表。只读，不动任何文件。
+
+        ★ 同时扫「界面填的目录」与「引擎实际在写的目录」并去重合并：
+          两处默认值曾不一致、或用户改了输入框但引擎还没同步时，
+          已经录好的文件依然能被列出来，不会再出现「录了却一条历史都没有」。
+        """
+        from justoneapi_collector.record_history import scan_recordings_multi
+        dirs = [self._history_dir()]
+        dm = self._daemon()
+        actual = getattr(dm, "save_dir", None) if dm is not None else None
+        if actual:
+            dirs.append(Path(actual))
+        items = scan_recordings_multi(dirs)
         self.hist_table.setRowCount(0)
         for rec in items:
             r = self.hist_table.rowCount()
@@ -1416,3 +1487,35 @@ class LivePage(QWidget):
             self.rec_light.setText("● 录制中" if self._blink else "○ 录制中")
         else:
             self.rec_light.setText("")
+        self._sync_kpis()
+
+    def _sync_kpis(self):
+        """把表格里的真实行数同步到页头四格 KPI（每秒一次，全程容错）。"""
+        if not getattr(self, "_kpis", None):
+            return
+        try:
+            tasks = self.table.rowCount()
+            rec = 0
+            for r in range(tasks):
+                it = self.table.item(r, 4)
+                if it is not None and "录制中" in it.text():
+                    rec += 1
+            hist = self.hist_table.rowCount()
+            self.kpi_tasks.set_value(str(tasks), unit="个")
+            self.kpi_rec.set_value(str(rec), unit="个",
+                                   tone="ok" if rec else "normal")
+            self.kpi_hist.set_value(str(hist), unit="个")
+            dm = self._daemon()
+            ok = bool(dm is not None and dm.ffmpeg_path())
+            self.kpi_ff.set_value("已就绪" if ok else "未配置",
+                                  tone="ok" if ok else "warn")
+        except Exception:                                     # noqa: BLE001
+            pass
+
+    def apply_theme(self, mode: str):
+        """页面自己画的控件（KPI 卡）跟着主题走。"""
+        self._mode = str(mode or "light")
+        for c in getattr(self, "_kpis", []):
+            c.apply_theme(self._mode)
+        if hasattr(self, "status"):
+            self.status.apply_theme(self._mode)

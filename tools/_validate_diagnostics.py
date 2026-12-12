@@ -99,19 +99,10 @@ url_literals = re.findall(r"https?://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", src)
 check("模块里没有写死的服务器域名", not url_literals,
       f"发现 {url_literals[:2]}")
 
-check("设置页有「匿名故障摘要」独立档与默认关闭说明",
-      "匿名故障摘要（默认关闭）" in settings
-      and "不记录视频链接、账号、文案" in settings)
-check("设置页有上报通道状态标签（不暴露地址）",
-      "_refresh_diag_channel" in settings
-      and "上报通道：未配置" in settings)
-check("设置页三个出口按钮都在",
-      all(s in settings for s in ("复制运行体检结论", "完整体检（实测网络）",
-                                  "查看本地记录")))
-check("完整体检走 Worker（真探测不卡 UI）",
-      "probe_network=True" in settings and "Worker(run)" in settings)
-check("设置页新按钮用 connect_guarded（禁裸 connect）",
-      "connect_guarded(btn.clicked" in settings)
+check("设置页不再有「匿名故障摘要」板块（2026-12-04 下线）",
+      "_save_diag_cfg" not in settings and "diag_enable" not in settings)
+check("设置页不再有「反馈与日志」卡（改走侧栏导出日志）",
+      "make_support_bundle" not in settings and "fb_text" not in settings)
 
 check("失败弹窗自动附带体检结论",
       "quick_health_block(ctx)" in logexp)
@@ -128,8 +119,7 @@ print("\n[2] AST：record_event 调用点只准传固定枚举")
 _ALLOWED_KW = {"step", "code", "egress", "result", "out_dir"}
 bad_calls = []
 call_count = 0
-for rel in ("gui_qt/app.py", "gui_qt/pages/settings_page.py",
-            "gui_qt/widgets/log_export.py"):
+for rel in ("gui_qt/app.py", "gui_qt/widgets/log_export.py"):
     t = ast.parse(read(rel))
     for node in ast.walk(t):
         if not (isinstance(node, ast.Call)
@@ -145,7 +135,7 @@ for rel in ("gui_qt/app.py", "gui_qt/pages/settings_page.py",
             if isinstance(kw.value, ast.Call):
                 bad_calls.append(f"{rel}: {kw.arg} 传了函数调用（疑似自由文本）")
 check(f"共 {call_count} 处埋点，全部只传固定枚举",
-      call_count >= 4 and not bad_calls, "; ".join(bad_calls[:4]))
+      call_count >= 3 and not bad_calls, "; ".join(bad_calls[:4]))
 
 # ---------------------------------------------------------------- 3) 运行时
 print("\n[3] 运行时：脱敏 / 零联网 / 体检 / 落盘 / 发送")

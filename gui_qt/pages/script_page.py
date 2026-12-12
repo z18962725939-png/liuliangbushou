@@ -31,7 +31,8 @@ from gui_qt.widgets.progress import FlowProgressBar
 
 from ._base import connect_guarded
 from ._base import (CollapseBox, StatusLine, Worker, append_log, connection_diagnosis,
-                    form_row, guide_banner, log_panel, page_title, vertical_card)
+                    form_row, guide_banner, log_panel, notice_label, page_title,
+                    vertical_card)
 
 from justoneapi_collector import licensing
 from justoneapi_collector import script_rewriter as sr
@@ -93,10 +94,13 @@ class ScriptPage(QWidget):
     # ------------------------------------------------------------ 界面
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("短视频文案仿写"))
-        root.addWidget(guide_banner("文案仿写", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("短视频文案仿写")
+        self._head.add_action(guide_banner("文案仿写", self))
+        root.addWidget(self._head)
 
         self.gate_hint = QLabel("")
         self.gate_hint.setWordWrap(True)
@@ -182,10 +186,8 @@ class ScriptPage(QWidget):
         r2.addStretch()
         l2.addLayout(r2)
 
-        self.genre_hint = QLabel("")
+        self.genre_hint = notice_label("", "info")
         self.genre_hint.setWordWrap(True)
-        self.genre_hint.setStyleSheet(
-            "color:#374151;font-size:12px;background:#F9FAFB;padding:8px;border-radius:6px;")
         l2.addWidget(self.genre_hint)
 
         # 主区只留真正影响结果的四项：体裁 / 时长 / 产品 / 卖点。
@@ -296,27 +298,52 @@ class ScriptPage(QWidget):
             if spec.kind != "api":
                 continue
             self.engine_box.addItem(spec.label, key)
+        # ★ 2026-12-07：内置引擎之外再留一个口子 —— 客户手里有别的 OpenAI 兼容
+        #   网关（自建 / 中转 / 本机 Ollama、vLLM）时不用等我们发版。
+        self.engine_box.addItem(sr.gm.custom_engine().label, sr.gm.CUSTOM_KEY)
         self.engine_box.setFixedWidth(180)
+        self.engine_box.setToolTip("选内置引擎，或选「自定义」填入任何 OpenAI 兼容接口")
         self.engine_box.currentIndexChanged.connect(self._refresh_key_edit)
         r3.addLayout(form_row("引擎", self.engine_box))
         r3.addStretch()
         l3.addLayout(r3)
 
+        # 只有选「自定义」才出现的两行：地址与模型名
+        self.custom_box = QWidget(self.key_panel)
+        cb = QVBoxLayout(self.custom_box)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.setSpacing(10)
+        self.base_edit = QLineEdit()
+        self.base_edit.setPlaceholderText(
+            "例如 https://api.xxx.com/v1，或本机服务 http://127.0.0.1:11434/v1")
+        cb.addLayout(form_row("接口地址", self.base_edit))
+        self.model_edit = QLineEdit()
+        self.model_edit.setPlaceholderText(
+            "接口文档里 model 那一栏的值，例如 gpt-4o-mini / qwen2.5:7b")
+        cb.addLayout(form_row("模型名", self.model_edit))
+        l3.addWidget(self.custom_box)
+        self.custom_box.setVisible(False)
+
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("在对应平台注册即得，费用从你的 Key 里扣，本软件不加价")
         l3.addLayout(form_row("接口 Key", self.key_edit))
-        self._refresh_key_edit()
 
         r3b = QHBoxLayout()
         self.save_key_btn = QPushButton("保存 Key")
         connect_guarded(self.save_key_btn.clicked, lambda *_: self._save_key(), on_error=lambda msg: self.status.setText(msg), label="save key")
         r3b.addWidget(self.save_key_btn)
+        self.test_btn = QPushButton("测试连接")
+        self.test_btn.setToolTip("真发一条短消息验地址 / 模型名 / Key 是否都对，避免开跑才发现配错")
+        connect_guarded(self.test_btn.clicked, lambda *_: self._test_connection(), on_error=lambda msg: self.status.setText(msg), label="test engine")
+        r3b.addWidget(self.test_btn)
         self.key_hint = QLabel("Key 与 GEO 页共用一份，存在本机配置里")
         self.key_hint.setStyleSheet("color:#6B7280;font-size:12px;")
         r3b.addWidget(self.key_hint)
         r3b.addStretch()
         l3.addLayout(r3b)
+        # 回填放在 hint / 测试按钮都建好之后：这里会同时更新提示文字
+        self._refresh_key_edit()
         self._lay_make.addWidget(self.key_panel)
 
         # ---------------- 运行 ----------------
@@ -344,6 +371,24 @@ class ScriptPage(QWidget):
         r4.addWidget(self.hist_btn)
         r4.addStretch()
         l4.addLayout(r4)
+
+        # ★ 2026-12-04：导出目录从「每次另存为」改成页面上可见的一行，
+        #   客户先定好存哪，后面点导出就直接落在这个文件夹。
+        r4b = QHBoxLayout()
+        r4b.setSpacing(8)
+        _dir_lab = QLabel("导出到")
+        _dir_lab.setObjectName("Caption")
+        r4b.addWidget(_dir_lab)
+        self.export_dir = QLineEdit(self._export_dir())
+        self.export_dir.setToolTip("导出 Excel / Markdown 的默认文件夹，可点「浏览...」更换")
+        r4b.addWidget(self.export_dir, 1)
+        _browse = QPushButton("浏览...")
+        _browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        connect_guarded(_browse.clicked, lambda *_: self._choose_export_dir(),
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="choose export dir")
+        r4b.addWidget(_browse)
+        l4.addLayout(r4b)
 
         self.progress = FlowProgressBar()
         self.progress.setRange(0, 100)
@@ -459,8 +504,14 @@ class ScriptPage(QWidget):
         r0b.setSpacing(10)
         self.model_box = QComboBox()
         for key, info in MODELS.items():
-            label_ready = "（已下载）" if model_ready(key) else f"（需下载 {info['size_mb']} MB）"
-            self.model_box.addItem(f"{key}　·　{info['desc']} {label_ready}", key)
+            self.model_box.addItem(self._model_label(key, info), key)
+            # ★ 2026-12-07：340px 宽放不下「large-v3　·　最高准确率，最慢，需 10G+
+            #   显存（需下载 2952 MB）」，界面上被截成「…显存（仅」。下拉里只留
+            #   型号 + 体积/是否已下载，准确率与显存信息挪进条目 tooltip。
+            self.model_box.setItemData(
+                self.model_box.count() - 1,
+                f"{key}\n{info['desc']}，约 {info['vram_gb']}G 显存",
+                Qt.ItemDataRole.ToolTipRole)
         self.model_box.setFixedWidth(340)
         # 默认 base：tiny 中文准确率不够用来仿写，small 起步又要下 465 MB，
         # 141 MB 的 base 是"装得下就用"的平衡点，也能后续再换。
@@ -615,17 +666,68 @@ class ScriptPage(QWidget):
         spec = sr.gm.ENGINE_SPECS.get(key)
         if spec is not None:
             self.key_edit.setPlaceholderText(f"{spec.label} 的接口 Key（{spec.note}）")
+        is_custom = key == sr.gm.CUSTOM_KEY
+        self.custom_box.setVisible(is_custom)
+        if is_custom:
+            self.base_edit.setText(str(self.ctx.get_setting("custom_base_url") or ""))
+            self.model_edit.setText(str(self.ctx.get_setting("custom_model") or ""))
+            self.key_edit.setPlaceholderText(
+                "多数网关要填；Ollama / vLLM 这类本机服务可留空")
+            self._set_key_hint(
+                "填好地址与模型名后点「保存 Key」，可先点「测试连接」验一下", "")
+        else:
+            self._set_key_hint("Key 与 GEO 页共用一份，存在本机配置里", "")
+
+    def _set_key_hint(self, text: str, color: str):
+        self.key_hint.setText(text)
+        self.key_hint.setStyleSheet(f"color:{color or '#6B7280'};font-size:12px;")
 
     def _save_key(self):
         keys = dict(self.ctx.get_setting("geo_api_keys", {}) or {})
-        keys[self.engine_box.currentData() or "deepseek"] = self.key_edit.text().strip()
+        key = self.engine_box.currentData() or "deepseek"
+        keys[key] = self.key_edit.text().strip()
         self.ctx.settings["geo_api_keys"] = keys
+        if key == sr.gm.CUSTOM_KEY:
+            # 地址与模型名一起存：只存 Key 不存这两样，自定义引擎下次打开就是空的
+            self.ctx.settings["custom_base_url"] = self.base_edit.text().strip()
+            self.ctx.settings["custom_model"] = self.model_edit.text().strip()
         if self.ctx.save_settings():
-            self.key_hint.setText("Key 已保存到本机")
-            self.key_hint.setStyleSheet("color:#2E7D32;font-size:12px;")
+            self._set_key_hint("已保存到本机", "#2E7D32")
         else:
-            self.key_hint.setText("保存失败（配置写入被拒绝）")
-            self.key_hint.setStyleSheet("color:#DC2626;font-size:12px;")
+            self._set_key_hint("保存失败（配置写入被拒绝）", "#DC2626")
+
+    def _test_connection(self):
+        key = self.engine_box.currentData() or "deepseek"
+        if key == sr.gm.CUSTOM_KEY:
+            if not self.base_edit.text().strip():
+                self._set_key_hint("先填「接口地址」，再点测试连接", "#B45309")
+                return
+            if not self.model_edit.text().strip():
+                self._set_key_hint("先填「模型名」，再点测试连接", "#B45309")
+                return
+        # 先把当前填的内容落到设置里，测试用的就是屏幕上这套值
+        self._save_key()
+        spec = sr.gm.get_engine(key, self.ctx.settings)
+        if spec is None:
+            self._set_key_hint(f"未知引擎：{key}", "#DC2626")
+            return
+        api_key = self.key_edit.text().strip()
+        model = self.model_edit.text().strip() if key == sr.gm.CUSTOM_KEY else ""
+        self._set_key_hint("正在测试连接…", "")
+
+        def job(w):
+            return sr.gm.test_connection(spec, api_key=api_key, model=model)
+
+        w = Worker(job)
+        connect_guarded(w.done, self._on_test_done, label="测试连接")
+        connect_guarded(w.error,
+                        lambda m: self._set_key_hint(f"测试出错：{m}", "#DC2626"),
+                        label="测试连接失败")
+        w.start()
+
+    def _on_test_done(self, ret):
+        ok, msg = (ret if isinstance(ret, tuple) else (False, str(ret)))
+        self._set_key_hint(msg, "#2E7D32" if ok else "#DC2626")
 
     def _api_keys(self) -> dict[str, str]:
         keys = dict(self.ctx.get_setting("geo_api_keys", {}) or {})
@@ -633,6 +735,27 @@ class ScriptPage(QWidget):
         if v:
             keys[self.engine_box.currentData() or "deepseek"] = v
         return keys
+
+    def _engine_problem(self, key: str) -> str:
+        """开跑前把「这台引擎还缺什么」说清，并指向具体那一行。"""
+        spec = sr.gm.get_engine(key, self.ctx.settings)
+        label = spec.label if spec is not None else key
+        if key == sr.gm.CUSTOM_KEY:
+            if not self.base_edit.text().strip():
+                return ("还没填「接口地址」。\n\n"
+                        "填成 https://api.xxx.com/v1 这样（带不带 /v1 都能识别），"
+                        "本机模型填 http://127.0.0.1:11434/v1。")
+            if not self.model_edit.text().strip():
+                return ("还没填「模型名」。\n\n"
+                        "它就是你填的接口文档里 model 那一栏的值，例如 gpt-4o-mini。")
+        if not (self._api_keys().get(key) or "").strip():
+            # 本机服务本来就不要 Key，别拿这条把人拦住
+            if not (key == sr.gm.CUSTOM_KEY
+                    and sr.gm.is_local_url(self.base_edit.text())):
+                return (f"还没填 {label} 的接口 Key。\n\n"
+                        "在上面「接口 Key」里填写并点「保存 Key」后再生成，"
+                        "否则一个字也出不来。可以先用「测试连接」确认配对了。")
+        return ""
 
     def _refresh_estimate(self):
         spec = self._spec()
@@ -701,6 +824,13 @@ class ScriptPage(QWidget):
             self.asr_status.setStyleSheet("color:#6B7280;font-size:12px;")
         self.asr_status.setText(text)
 
+    def _model_label(self, key: str, info: dict) -> str:
+        """下拉里的短标签：型号 + 体积/是否已下载（长描述走 tooltip）。"""
+        size = info.get("size_mb", "?")
+        if model_ready(key):
+            return f"{key}（{size}MB · 已下载）"
+        return f"{key}（需下载 {size}MB）"
+
     def _save_asr_pref(self):
         """记住上次选的模型和设备，别让客户每次进来都重选一遍。"""
         self.ctx.settings["script_asr_model"] = self.model_box.currentData() or "base"
@@ -752,8 +882,7 @@ class ScriptPage(QWidget):
         for i in range(self.model_box.count()):
             k = self.model_box.itemData(i)
             info = MODELS.get(k, {})
-            label_ready = "（已下载）" if model_ready(k) else f"（需下载 {info.get('size_mb','?')} MB）"
-            self.model_box.setItemText(i, f"{k}　·　{info.get('desc','')} {label_ready}")
+            self.model_box.setItemText(i, self._model_label(k, info))
         idx = self.model_box.findData(cur)
         if idx >= 0:
             self.model_box.setCurrentIndex(idx)
@@ -1027,12 +1156,9 @@ class ScriptPage(QWidget):
         spec = self._spec()
         source = self.source.toPlainText().strip()
         engine_key = spec.engine
-        if not (self._api_keys().get(engine_key) or "").strip():
-            QMessageBox.warning(
-                self, "缺少接口 Key",
-                f"还没填 {sr.gm.ENGINE_SPECS[engine_key].label} 的接口 Key。\n\n"
-                "在上面「接口 Key」里填写并点「保存 Key」后再生成，"
-                "否则一个字也出不来。")
+        problem = self._engine_problem(engine_key)
+        if problem:
+            QMessageBox.warning(self, "生成前还差一步", problem)
             return
 
         self._stop = False
@@ -1048,6 +1174,11 @@ class ScriptPage(QWidget):
 
         keys = self._api_keys()
         models = dict(self.ctx.get_setting("geo_models", {}) or {})
+        # 自定义接口按屏幕上的值跑，不要求客户先点保存才能开跑
+        run_settings = dict(self.ctx.settings)
+        if engine_key == sr.gm.CUSTOM_KEY:
+            run_settings["custom_base_url"] = self.base_edit.text().strip()
+            run_settings["custom_model"] = self.model_edit.text().strip()
 
         def task(worker):
             def on_prog(done, total, text):
@@ -1056,7 +1187,7 @@ class ScriptPage(QWidget):
 
             return sr.rewrite(source=source, spec=spec, api_keys=keys, models=models,
                               progress=on_prog, should_stop=lambda: self._stop,
-                              segments=self._src_segments)
+                              segments=self._src_segments, settings=run_settings)
 
         w = Worker(task)
         w.progress.connect(self._on_progress)
@@ -1200,6 +1331,37 @@ class ScriptPage(QWidget):
         self.status.setText("已复制完整分镜稿")
 
     # ------------------------------------------------------------ 导出 / 历史
+    # ------------------------------------------------------------ 导出目录
+    def _export_dir(self) -> str:
+        """导出默认文件夹：页面输入框 > 配置 > D:\\流量捕手\\文案。"""
+        if hasattr(self, "export_dir"):
+            d = self.export_dir.text().strip()
+            if d:
+                return d
+        d = ""
+        if self.ctx is not None:
+            d = str(self.ctx.settings.get("script_save_dir") or "").strip()
+        return d or "D:\\流量捕手\\文案"
+
+    def _remember_export_dir(self, d: str):
+        self.export_dir.setText(d)
+        if self.ctx is not None:
+            self.ctx.settings["script_save_dir"] = d
+            self.ctx.save_settings()
+
+    def _choose_export_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "选择导出目录", self._export_dir())
+        if d:
+            self._remember_export_dir(d)
+
+    def _start_path(self, name: str) -> str:
+        d = self._export_dir()
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            return name
+        return os.path.join(d, name)
+
     def _export_excel(self):
         if self._result is None or self._result.ok_count == 0:
             self.status.setText("还没有可导出的结果")
@@ -1207,7 +1369,8 @@ class ScriptPage(QWidget):
         safe = re.sub(r'[\\/:*?"<>|]+', "_",
                       self._result.spec.product or "文案").strip() or "文案"
         name = f"短视频文案仿写_{safe}.xlsx"
-        path, _ = QFileDialog.getSaveFileName(self, "导出文案", name, "Excel (*.xlsx)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出文案", self._start_path(name),
+                                             "Excel (*.xlsx)")
         if not path:
             return
         try:
@@ -1215,6 +1378,7 @@ class ScriptPage(QWidget):
         except Exception as e:                                   # noqa: BLE001
             QMessageBox.warning(self, "导出失败", str(e))
             return
+        self._remember_export_dir(os.path.dirname(path))
         self.status.mark("ok")
         self.status.setText(f"已导出：{path}")
         try:
@@ -1230,7 +1394,9 @@ class ScriptPage(QWidget):
         safe = re.sub(r'[\\/:*?"<>|]+', "_",
                       self._result.spec.product or "文案").strip() or "文案"
         name = f"短视频文案仿写_{safe}.md"
-        path, _ = QFileDialog.getSaveFileName(self, "导出 Markdown", name, "Markdown (*.md)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出 Markdown",
+                                             self._start_path(name),
+                                             "Markdown (*.md)")
         if not path:
             return
         try:
@@ -1238,6 +1404,7 @@ class ScriptPage(QWidget):
         except Exception as e:                                   # noqa: BLE001
             QMessageBox.warning(self, "导出失败", str(e))
             return
+        self._remember_export_dir(os.path.dirname(path))
         self.status.mark("ok")
         self.status.setText(f"已导出：{path}")
 

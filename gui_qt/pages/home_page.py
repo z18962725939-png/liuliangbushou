@@ -31,29 +31,26 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QPushButton, QSizePolicy,
-                               QVBoxLayout, QWidget)
+                               QLabel, QLineEdit, QPushButton,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
-from ._base import connect_guarded, page_title
+from ._base import (CardBox, connect_guarded, menu_link,
+                    notice_label, page_title)
 from gui_qt.icons import nav_icon
-from gui_qt.widgets.kit import DisclosurePanel, NodeTimeline
-from gui_qt.widgets.stat import (ActionCard, BigNumber, GlowPanel, StatCard,
-                                 StepFlow, UsageBar, palette)
+from gui_qt.shell.shell import tokens
+from gui_qt.widgets.stat import (ActionCard, BigNumber, GlowPanel, StepFlow,
+                                 palette)
 
 # 常用功能（工作台主区）：名称 → (一句话说明, 角标)
 # >>> PAGE-REGISTRY BEGIN quick_actions >>>
 QUICK_ACTIONS = [
-    ("选题挖掘", "找低粉高赞的爆款，今天发什么看它", ""),
-    ("关键词抓取", "一个词，把这个赛道数据最好的视频抓全", ""),
-    ("文案仿写", "粘链接就能扒出文案，按体裁仿写成能拍的分镜", "最常用"),
-    ("视频下载", "批量下载无水印视频，留着做素材", ""),
-    ("视频号解析", "粘视频号链接，一键出作者和直链", ""),
-    ("竞品体检", "看同行最近在发什么、哪条跑起来了", ""),
-    ("评论区截流", "挖同行评论区里正在问怎么买的人", ""),
-    ("公众号运营", "搜公众号、拉历史文章，查阅读点赞和选题", "新"),
-    ("小红书笔记", "搜笔记、读全文正文，导出 Markdown 做选题", "新"),
+    ("文案仿写", "粘链接扒文案，直接出分镜", "最常用"),
+    ("视频下载", "批量下无水印素材", ""),
+    ("视频号解析", "视频号链接转作者和直链", ""),
+    ("评论区截流", "从评论区找意向客户", ""),
+    ("公众号运营", "搜号、拉历史文章、存 PDF", ""),
 ]
 # >>> PAGE-REGISTRY END quick_actions <<<
 # 五步运营任务流：从"不知道发什么"到"手里有一条能发的成片"
@@ -64,29 +61,20 @@ QUICK_ACTIONS = [
 # ★ 免费版没有工作台页，这五步的跳转目标对免费版零影响。
 # >>> PAGE-REGISTRY BEGIN main_flow >>>
 MAIN_FLOW = [
-    ("01", "找选题", "低粉高赞爆款", "选题挖掘"),
-    ("02", "扒文案", "粘链接出口播稿", "文案仿写"),
-    ("03", "写同款", "选体裁出分镜", "文案仿写"),
-    ("04", "存素材", "原画质进本地", "视频下载"),
-    ("05", "剪成片", "自动分集出片", "短剧成片"),
+    ("01", "扒文案", "粘链接出口播稿", "文案仿写"),
+    ("02", "写同款", "选体裁出分镜", "文案仿写"),
+    ("03", "存素材", "原画质进本地", "视频下载"),
+    ("04", "挖客户", "评论区找意向", "评论区截流"),
+    ("05", "解析直链", "视频号一键下", "视频号解析"),
 ]
 # >>> PAGE-REGISTRY END main_flow <<<
 # 次要功能：收在这里，不再占用主导航的位置
 # >>> PAGE-REGISTRY BEGIN more_tools >>>
-MORE_TOOLS = [
-    "直播监控", "GEO 监测", "复盘监控", "数据趋势", "报告", "音视频转文本", "设置",
-]
+MORE_TOOLS = []
 # >>> PAGE-REGISTRY END more_tools <<<
 # 内容最大宽度：苹果的正文区会被约束在 ~980–1100px，超宽屏靠留白吸收。
 # 不约束的话，21:9 显示器上一行说明会拉成 1800px，读起来很累、也不像产品。
 _MAX_CONTENT_WIDTH = 1040
-
-
-def _hsep() -> QFrame:
-    f = QFrame()
-    f.setObjectName("HSep")
-    f.setFixedHeight(1)
-    return f
 
 
 def _vsep() -> QFrame:
@@ -96,73 +84,32 @@ def _vsep() -> QFrame:
     return f
 
 
-def _section(text: str) -> QLabel:
-    """分区标题：16px/600（H2）。比卡片标题大一档，比页面标题小一档。"""
-    t = QLabel(text)
-    t.setObjectName("H2")
-    return t
+_SEC_N = [0]
 
 
-class _SearchPill(QFrame):
-    """右上角「搜索功能 + Ctrl K 键帽」胶囊。
+def _sec_title(text: str, right: str = "") -> QWidget:
+    """小节标题行：mono 编号框 + 小写字距标题 + 右侧灰说明（设计稿写法）。
 
-    ★ 为什么不用一个纯文字按钮（2026-10-17 二次改版）
-      原版就是一行 "搜索功能    Ctrl K"，中间用四个空格对齐 —— 截图里两个词
-      挨在一起、Ctrl K 还比标题淡一档，看着像写错的内测字样。
-      现在的做法跟 Raycast / Linear 一致：左边功能名，右边一个**键帽**
-      （细边框 + 小圆角，本身就是"这是个快捷键"的通用图示）。
+    ★ 2026-11-30：设计稿的 .section-title 是「01 ｜ 小节名 」——
+      mono 橙色编号小框 + 13px 灰字 + 1.6px 字距。编号按页面内的顺序自增。
     """
-
-    clicked = Signal()
-
-    def __init__(self, mode: str = "light", parent=None):
-        super().__init__(parent)
-        self._mode = mode
-        self._hover = False
-        self.setObjectName("SearchPill")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("按 Ctrl+K 也可以随时唤起")
-        h = QHBoxLayout(self)
-        h.setContentsMargins(12, 6, 8, 6)
-        h.setSpacing(8)
-        self._text = QLabel("搜索功能")
-        self._key = QLabel("Ctrl K")
-        self._key.setObjectName("KeyCap")
-        h.addWidget(self._text)
-        h.addWidget(self._key)
-        self.apply_theme(mode)
-
-    def mouseReleaseEvent(self, e):                          # noqa: N802
-        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.pos()):
-            self.clicked.emit()
-        super().mouseReleaseEvent(e)
-
-    def enterEvent(self, e):                                 # noqa: N802
-        self._hover = True
-        self.apply_theme(self._mode)
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):                                 # noqa: N802
-        self._hover = False
-        self.apply_theme(self._mode)
-        super().leaveEvent(e)
-
-    def apply_theme(self, mode: str):
-        self._mode = mode
-        p = palette(mode)
-        bg = p["card_hover"] if self._hover else "transparent"
-        bd = p["border_hover"] if self._hover else p["border"]
-        self.setStyleSheet(
-            f"#SearchPill{{background:{bg};border:1px solid {bd};"
-            f"border-radius:15px;}}")
-        self._text.setStyleSheet(
-            f"color:{p['sub']};font-size:11px;background:transparent;border:none;")
-        # 键帽：底比胶囊再深一档、边框淡一档，让它像一颗真的键
-        cap_bg = p["track"]
-        self._key.setStyleSheet(
-            f"color:{p['sub']};font-size:10px;background:{cap_bg};"
-            f"border:1px solid {p['border']};border-radius:4px;"
-            f"padding:1px 5px;")
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(9)
+    _SEC_N[0] += 1
+    idx = QLabel(f"{_SEC_N[0]:02d}")
+    idx.setObjectName("SectionIndex")
+    h.addWidget(idx)
+    lab = QLabel(text)
+    lab.setObjectName("SectionLabel")
+    h.addWidget(lab)
+    h.addStretch(1)
+    if right:
+        r = QLabel(right)
+        r.setObjectName("Caption")
+        h.addWidget(r)
+    return w
 
 
 class HomePage(QWidget):
@@ -172,19 +119,15 @@ class HomePage(QWidget):
         self._mode = "light"
         self._cards: list[ActionCard] = []
         self._card_pairs: list[tuple[ActionCard, str]] = []   # 换主题时按名字重取图标
-        self._stat_cards: list[StatCard] = []
-        # ★ 2026-11-16 P2：轻量作业簿。读失败会降级为空簿，绝不让作业簿坏掉
-        #   拖垮首页构建（_base 的 AppContext 也可能在演示模式下没有数据目录）。
-        from gui_qt import taskflow
-        self._tf = taskflow
-        self._book = taskflow.load()
+        self._stat_cards: list[BigNumber] = []
         self._build_ui()
         self.refresh()
 
     # ---------------------------------------------------------------- 界面
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(32, 30, 32, 36)
+        # ★ 2026-12-01：与其余页面、设计稿 .view 同一套留白（左右 28 / 上 22）。
+        outer.setContentsMargins(28, 22, 28, 28)
         outer.setSpacing(0)
         self._outer = outer
 
@@ -197,232 +140,186 @@ class HomePage(QWidget):
         self._content = content
         root = QVBoxLayout(content)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(20)
+        root.setSpacing(14)
 
-        # ---------- ① 页头 ----------
-        head = QHBoxLayout()
-        head.setSpacing(16)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(6)
-        # ★ 场景标签（v3）：12px 淡字放在 26px 标题上方，先给眼睛一个落点，
-        #   再读标题——和概念稿一致。不新增字号档位，用的还是既有 Meta 语义类。
-        self.scene_lab = QLabel("工作台 · 今日概览")
-        self.scene_lab.setObjectName("Meta")
-        title_col.addWidget(self.scene_lab)
-        self.title_lab = page_title("工作台")
-        title_col.addWidget(self.title_lab)
-        self.sub = QLabel("")
-        self.sub.setObjectName("Caption")
-        self.sub.setWordWrap(True)
-        title_col.addWidget(self.sub)
-        head.addLayout(title_col, 1)
-        head.addWidget(self._search_pill(), 0, Qt.AlignmentFlag.AlignTop)
-        root.addLayout(head)
+        # ---------- ① 页头：H1 + 一句话，右侧额度胶囊 ----------
+        # ★ 2026-12-04：胶囊改挂到页头的动作位。旧版把 PageHeader 和问候语
+        #   叠成两段，页头自带的那条细线就卡在标题与问候语中间，而且到胶囊
+        #   左边就断了 —— 截图里那条「断头线」就是它。现在标题 / 问候 / 细线 /
+        #   胶囊属于同一块页头，细线贯穿整行。
+        self.hero = page_title("工作台")
+        self.title_lab = self.hero.title_lab
+        self.sub = self.hero.sub_lab
+        self.quota_pill = QLabel("额度 —")
+        self.hero.add_action(self.quota_pill)
+        root.addWidget(self.hero)
 
-        # ---------- ② 状态面板 ----------
-        # ★ 2026-10-27：换成 GlowPanel（自绘 + 右上角柠檬微光）。
-        #   它是全页唯一的"主角面"，其余面板保持纯白 —— 全靠对比，不靠堆装饰。
+        # ---------- ② 命令条：粘链接直达视频下载 ----------
+        cmd = QFrame()
+        cmd.setObjectName("CmdBar")
+        cmd.setFixedHeight(48)
+        ch = QHBoxLayout(cmd)
+        ch.setContentsMargins(16, 0, 10, 0)
+        ch.setSpacing(12)
+        self.cmd_edit = QLineEdit()
+        # ★ 独立 objectName：复用 #CmdInput 会撞上 Ctrl+K 命令面板的
+        #   「聚焦橙边 + 38px 左内边距」，首页这条输入框就会凭空多一圈橙框。
+        self.cmd_edit.setObjectName("HomeCmd")
+        self.cmd_edit.setPlaceholderText("粘贴视频链接，回车直达视频下载")
+        connect_guarded(self.cmd_edit.returnPressed,
+                        lambda *_: self._on_cmd_go(),
+                        on_error=lambda msg: None, label="cmd")
+        ch.addWidget(self.cmd_edit, 1)
+        # 平台提示：纯文字标签，不再画成一排小按钮（那是可点的暗示，实际不可点）
+        chips = QLabel("抖音 · 快手 · 小红书 · 视频号")
+        chips.setObjectName("PlatformChip")
+        ch.addWidget(chips, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.cmd_btn = QPushButton("开始")
+        self.cmd_btn.setObjectName("Primary")
+        self.cmd_btn.setFixedSize(64, 32)
+        self.cmd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        connect_guarded(self.cmd_btn.clicked, lambda *_: self._on_cmd_go(),
+                        on_error=lambda msg: None, label="cmd go")
+        ch.addWidget(self.cmd_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addWidget(cmd)
+
+        # ---------- ③ 状态条：一行摘要（取代原来的四张大 KPI 卡） ----------
+        # ★ 2026-12-02：客户要求「纯粹好用的工具」，首页不再铺一屏卡片。
+        #   授权 / 额度 / 登录压成一条轻量摘要，仍可一眼看到。
+        #   GlowPanel 保留为 _panel_status（主题门禁按它的 _mode 验重绘）。
         panel = GlowPanel(self._mode)
-        pv = QVBoxLayout(panel)
-        pv.setContentsMargins(22, 18, 22, 16)
-        pv.setSpacing(14)
-
-        # ★ 2026-10-27：三格从 StatCard 换成 BigNumber（数字 32px）。
-        #   额度格带一条近 7 天的迷你趋势线 —— 这是「卡片灵动感」的落点
-        #   （见 stat.py 里 SparkLine 的说明）。授权/登录是文本状态，
-        #   BigNumber 会自动把非数字降级到 20px，不会出现 32px 的"已激活"。
-        metrics = QHBoxLayout()
-        metrics.setContentsMargins(0, 0, 0, 0)
-        metrics.setSpacing(22)
-        self.lic_card = BigNumber("授权状态", "—", mode=self._mode)
-        self.quota_card = BigNumber("今日额度", "—", mode=self._mode, spark=[])
-        self.login_card = BigNumber("抖音登录", "—", mode=self._mode)
+        # ★ 2026-12-02：状态条只占一行高度，不许被纵向拉伸成一整块空面板。
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding,
+                            QSizePolicy.Policy.Fixed)
+        self._panel_status = panel
+        ph = QHBoxLayout(panel)
+        ph.setContentsMargins(20, 11, 20, 11)
+        ph.setSpacing(18)
+        # 三格同字号：这是「一条状态」，不是三张抢主次的 KPI 卡。
+        self.lic_card = BigNumber("授权状态", "—", mode=self._mode,
+                                  size=20, boxed=False)
+        self.quota_card = BigNumber("今日额度", "—", mode=self._mode,
+                                    size=20, spark=[], boxed=False)
+        self.login_card = BigNumber("抖音登录", "—", mode=self._mode,
+                                    size=20, boxed=False)
         self._stat_cards = [self.lic_card, self.quota_card, self.login_card]
         for i, c in enumerate(self._stat_cards):
             if i:
-                metrics.addWidget(_vsep())
-            metrics.addWidget(c, 1)
-        pv.addLayout(metrics)
-        pv.addWidget(_hsep())
-
-        self.usage = UsageBar()
-        pv.addWidget(self.usage)
-        pv.addWidget(_hsep())
-
-        # ---------- 上手检查（可展开） ----------
-        # ★ 2026-10-17 三次改版：原来这里是常驻的一行提示文字，
-        #   一切正常时也占着一行、出了问题时又只有一句干巴巴的警告。
-        #   现在改成「默认只显示结论，点开才看三条检查项」——
-        #   和寄件页「点追踪才展开路线」是同一个思路：页面不必一直堆满内容，
-        #   但信息一直都在，只是折叠起来了。展开时三个节点依次亮起，
-        #   客户能看见"我离能用还差哪一步"。
-        self.checker = DisclosurePanel("上手检查", "全部正常", self._mode, on_expand=self._play_check)
-        self.timeline = NodeTimeline(self._mode)
-        self.checker.add_widget(self.timeline)
-        pv.addWidget(self.checker)
+                ph.addWidget(_vsep())
+            ph.addWidget(c, 1)
         root.addWidget(panel)
-        self._panel_status = panel
 
-        # ---------- ③ 主流程三步 ----------
-        root.addSpacing(4)
-        root.addWidget(_section("运营任务流 · 一条链路走完"))
-        flow_panel = QFrame()
-        flow_panel.setObjectName("Panel")
-        fv = QVBoxLayout(flow_panel)
-        fv.setContentsMargins(8, 6, 8, 6)
-        fv.setSpacing(0)
-        self.flow = StepFlow(
-            [(n, t, d, (lambda page=p: self._goto(page))) for n, t, d, p in MAIN_FLOW],
-            self._mode)
-        fv.addWidget(self.flow)
-        root.addWidget(flow_panel)
-        self._panel_flow = flow_panel
+        # 结论提示：只在真的需要处理时才出现，正常时整条隐藏。
+        self.hints_lab = notice_label("", "warn")
+        self.hints_lab.setVisible(False)
+        root.addWidget(self.hints_lab)
 
-        # ---------- ③b 当前作业（P2 任务流） ----------
-        # ★ 为什么放在三步引导正下方：三步是「第一次用怎么办」，作业卡是
-        #   「我上次做到哪了」。两者都是回答"现在该干什么"，挨在一起才顺；
-        #   又都在功能宫格上面，保证一屏里先看到流程、再看到入口。
-        #   不新增导航页：它只是工作台里的一块面板，免费版没有工作台页，
-        #   所以这里对免费版零影响。
-        root.addSpacing(2)
-        job_panel = QFrame()
-        job_panel.setObjectName("Panel")
-        jv = QVBoxLayout(job_panel)
-        jv.setContentsMargins(16, 12, 16, 12)
-        jv.setSpacing(9)
-
-        jhead = QHBoxLayout()
-        jhead.setSpacing(10)
-        jt = QLabel("当前作业")
-        jt.setObjectName("SectionLabel")
-        jhead.addWidget(jt)
-        self.job_progress = QLabel("尚无作业")
-        self.job_progress.setObjectName("Meta")
-        jhead.addWidget(self.job_progress)
-        jhead.addStretch()
-        jv.addLayout(jhead)
-
-        self.job_title = QLabel("把一件视频从选题做到成片，进度记在这里，关掉软件也不丢。")
-        self.job_title.setObjectName("Caption")
-        self.job_title.setWordWrap(True)
-        jv.addWidget(self.job_title)
-
-        # 六步进度点：用等宽字符拼，靠颜色区分完成/未完成，不引入新 QSS 选择器
-        self.job_dots = QLabel("")
-        self.job_dots.setObjectName("Meta")
-        jv.addWidget(self.job_dots)
-
-        jbtns = QHBoxLayout()
-        jbtns.setSpacing(8)
-        self.job_next_btn = QPushButton("新建作业")
-        self.job_next_btn.setObjectName("Primary")
-        self.job_next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        connect_guarded(self.job_next_btn.clicked,
-                        lambda *_: self._on_job_primary(), label="作业主操作")
-        jbtns.addWidget(self.job_next_btn)
-
-        self.job_done_btn = QPushButton("完成本步")
-        self.job_done_btn.setObjectName("ToolPill")
-        self.job_done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        connect_guarded(self.job_done_btn.clicked,
-                        lambda *_: self._on_job_done(), label="完成本步")
-        jbtns.addWidget(self.job_done_btn)
-
-        for text, slot in (("归位产物", self._on_job_collect),
-                           ("切换", self._on_job_switch),
-                           ("清单", self._on_job_copy),
-                           ("删除", self._on_job_delete)):
-            b = QPushButton(text)
-            b.setObjectName("ToolPill")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            connect_guarded(b.clicked, lambda *_cb, s=slot: s(), label=text)
-            jbtns.addWidget(b)
-        jbtns.addStretch()
-        jv.addLayout(jbtns)
-        root.addWidget(job_panel)
-        self._panel_job = job_panel
-
-        # ---------- ④ 天天要用的功能（v2：3 列功能宫格） ----------
-        root.addSpacing(4)
-        root.addWidget(_section("天天要用的功能"))
-        # ★ 2026-11-16 v2 重构：一行一条的长列表 → 3 列 2 行宫格。
-        #   列表把 6 个高频功能压成 6 条细行，一屏读下来像设置项；
-        #   宫格让每个功能有一块「面」，图标 + 说明一眼可达，也和上面的
-        #   状态面板、三步引导拉开信息形状。原型里 hover 是上浮 3px，
-        #   Qt 里动位置会挤动布局，改为「柠檬描边 + 底色微提亮」等价表达。
+        # ---------- ④ 常用功能：4 张卡（一屏直达） ----------
+        grid_card = CardBox("常用功能", "点一下就到")
         grid = QWidget()
         grid.setStyleSheet("background:transparent;")
         grid.setSizePolicy(QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Preferred)
         gl = QGridLayout(grid)
         gl.setContentsMargins(0, 0, 0, 0)
-        gl.setSpacing(14)
+        gl.setSpacing(12)
+        # ★ 2026-12-02：常用功能排成一行 4 张，和左侧导航一一对应；
+        #   不再出现「3 列 + 第 4 张单独掉到第二行」的孤儿卡。
+        # ★ 2026-12-07：常用功能加到 5 个（公众号运营回归）后，4 列会把第 5 张
+        #   单独甩到第二行、右侧空出 3/4 行 —— 又回到当年那个"孤儿卡"。
+        #   改 3 列：第一行 3 张、第二行 2 张，两行都成组，卡片也宽得能放下说明。
+        cols = min(3, len(QUICK_ACTIONS)) or 1
         for i, (name, desc, badge) in enumerate(QUICK_ACTIONS):
             # 图标染成能量色（浅色 #C4F13E / 深色 #C8F751），落在柠檬浅底上
             card = ActionCard(nav_icon(name, palette(self._mode)["acid"], 24),
                               name, desc, self._mode, badge, vertical=True)
-            connect_guarded(card.clicked, lambda *_: self._goto(n), on_error=lambda msg: None, label="goto")  # 首页无状态栏，异常已由守卫写日志
-            gl.addWidget(card, i // 3, i % 3)
+            # ★ 2026-12-04：四张卡说明都收成一行短句，去掉 168 的定高 ——
+            #   同高靠同一套内边距自然对齐，不必再用"撑高"掩盖两行字。
+            # ★ 2026-12-05：这里原来写的是 `self._goto(n)` —— 循环变量叫 name，
+            #   没有 n，点卡片就抛 NameError，被 connect_guarded 静默吞掉，
+            #   客户看到的就是「常用功能点了没反应」。用默认参数把名字钉住。
+            connect_guarded(card.clicked,
+                            lambda *_a, target=name: self._goto(target),
+                            on_error=lambda msg: None, label="goto")  # 首页无状态栏，异常已由守卫写日志
+            gl.addWidget(card, i // cols, i % cols)
             self._cards.append(card)
             self._card_pairs.append((card, name))
-        for col in range(3):
+        for col in range(cols):
             gl.setColumnStretch(col, 1)
-        root.addWidget(grid)
+        grid_card.add(grid)
+        root.addWidget(grid_card)
         self._panel_grid = grid
 
-        # ---------- ⑤ 其它工具 ----------
-        root.addSpacing(4)
-        tools_head = QHBoxLayout()
-        tools_head.setSpacing(10)
-        lab = QLabel("其它工具")
-        lab.setObjectName("Meta")
-        tools_head.addWidget(lab)
-        tools_head.addStretch()
-        root.addLayout(tools_head)
+        # ---------- ⑤ 运营流程：从一条对标到一条成片，点哪步去哪步 ----------
+        # ★ 2026-12-04：底部原来是一大片纯留白（客户截图里近 1/3 是空的）。
+        #   现在用它画完整链路：四张卡回答「有哪些工具」，这条流程回答
+        #   「先做什么、后做什么」，同一屏里两种信息形状各司其职。
+        flow_steps = [(num, title, desc,
+                       lambda *_a, target=page: self._goto(target))
+                      for num, title, desc, page in MAIN_FLOW]
+        self.flow = StepFlow(flow_steps, self._mode)
+        flow_card = CardBox("运营流程", "从一条对标到一条成片")
+        flow_card.add(self.flow)
+        root.addWidget(flow_card)
+        self._panel_flow = flow_card
 
-        self.more_row = QHBoxLayout()
-        self.more_row.setSpacing(8)
-        for name in MORE_TOOLS:
-            b = QPushButton(name)
-            b.setObjectName("ToolPill")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            connect_guarded(b.clicked, lambda *_: self._goto(n), on_error=lambda msg: None, label="goto")  # 首页无状态栏，异常已由守卫写日志
-            self.more_row.addWidget(b)
-        self.more_row.addStretch()
-        root.addLayout(self.more_row)
+        # ---------- ⑥ 其它工具（有内容才出现） ----------
+        if MORE_TOOLS:
+            more_card = CardBox("其它工具", "")
+            self.more_row = QHBoxLayout()
+            self.more_row.setSpacing(8)
+            for name in MORE_TOOLS:
+                b = QPushButton(name)
+                b.setObjectName("ToolPill")
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                connect_guarded(b.clicked, lambda *_c, target=name: self._goto(target), on_error=lambda msg: None, label="goto")  # 首页无状态栏，异常已由守卫写日志
+                self.more_row.addWidget(b)
+            self.more_row.addStretch()
+            more_card.add(self.more_row)
+            root.addWidget(more_card)
 
-        root.addStretch()
+        root.addStretch(1)
+
         outer.addWidget(content)
 
     def resizeEvent(self, e):                                # noqa: N802
         """宽屏时把内容居中：可用宽度超过 1040 就把差值的一半变成左右留白。"""
         super().resizeEvent(e)
         avail = max(0, self.width())
-        side = 32 if avail <= _MAX_CONTENT_WIDTH + 64 \
+        side = 28 if avail <= _MAX_CONTENT_WIDTH + 64 \
             else int((avail - _MAX_CONTENT_WIDTH) / 2)
         m = self._outer.contentsMargins()
         if m.left() != side:
             self._outer.setContentsMargins(side, m.top(), side, m.bottom())
 
-    def _search_pill(self) -> _SearchPill:
-        """右上角「搜索功能」胶囊：和 Ctrl+K 走同一个入口。
+    def _on_cmd_go(self):
+        """命令条：把粘进来的内容送进「视频下载」的链接框。
 
-        ★ 为什么要放一个可见的入口：Ctrl+K 只有知道的人才会按。
-          客户不会读更新日志，但会看见右上角有个能点的东西。
+        ★ 只做「填好 + 切页」，不替客户按「开始解析」—— 自动化一次真实请求
+          必须由客户自己确认（额度是按次扣的）。
         """
-        pill = _SearchPill(self._mode)
-        connect_guarded(pill.clicked, lambda *_: self._open_palette(), on_error=lambda msg: None, label="open palette")  # 首页无状态栏，异常已由守卫写日志
-        self._pill = pill
-        return pill
-
-    def _open_palette(self):
+        text = self.cmd_edit.text().strip()
+        if not text:
+            self.cmd_edit.setPlaceholderText("先粘一条视频链接")
+            self.cmd_edit.setFocus()
+            return
+        page, box = "视频下载", "import_links"
         win = getattr(self.ctx, "main_window", None)
-        opener = getattr(win, "_open_palette", None)
-        if callable(opener):
+        target_page = None
+        getter = getattr(win, "page", None)
+        if callable(getter):
             try:
-                opener()
-            except Exception:                                # noqa: BLE001
+                target_page = getter(page)
+            except Exception:                                  # noqa: BLE001
+                target_page = None
+        box_w = getattr(target_page, box, None)
+        if box_w is not None and hasattr(box_w, "setPlainText"):
+            try:
+                box_w.setPlainText(text)
+            except Exception:                                  # noqa: BLE001
                 pass
+        self.cmd_edit.clear()
+        self._goto(page)
 
     # ---------------------------------------------------------------- 跳转
     def _goto(self, name: str):
@@ -430,160 +327,6 @@ class HomePage(QWidget):
         win = getattr(self.ctx, "main_window", None)
         if win is not None and hasattr(win, "switch_to"):
             win.switch_to(name)
-
-    # ---------------------------------------------------------------- 作业
-    def _save_book(self):
-        if not self._tf.save(self._book):
-            self.job_title.setText("作业保存失败（磁盘不可写？本次进度只在内存里）。")
-
-    def _refresh_job(self):
-        """把作业簿状态画到卡片上。无作业 / 有作业两条路径都不抛异常。"""
-        tf = self._tf
-        job = tf.active_job(self._book)
-        p = palette(self._mode)
-        if job is None:
-            self.job_title.setText(
-                "把一件视频从选题做到成片，进度记在这里，关掉软件也不丢。")
-            self.job_progress.setText("尚无作业")
-            self.job_dots.setText("")
-            self.job_next_btn.setText("＋ 新建作业")
-            self.job_done_btn.setEnabled(False)
-            return
-
-        done, total, pct = tf.progress(job)
-        self.job_title.setText(job.get("title") or "未命名作业")
-        self.job_progress.setText(f"{done}/{total} · {pct}%")
-        # 已完成用能量色，未完成用弱化灰；两段内联样式随主题重刷
-        on = "●" * done
-        off = "○" * (total - done)
-        self.job_dots.setText(f"{on}{off}")
-        self.job_dots.setStyleSheet(
-            f"color:{p['accent']};font-size:15px;letter-spacing:3px;")
-        nxt = tf.next_step(job)
-        self.job_next_btn.setText(
-            f"下一步：{nxt['title']}" if nxt else "六步已完成")
-        self.job_done_btn.setEnabled(bool(nxt))
-
-    def _on_job_primary(self):
-        """主按钮：有未完成步骤→跳到该步页面；全完成或没作业→新建。"""
-        tf = self._tf
-        job = tf.active_job(self._book)
-        nxt = tf.next_step(job)
-        if job is not None and nxt is None:
-            self._new_job()
-            return
-        if nxt is None:
-            self._new_job()
-            return
-        self._goto(nxt["page"])
-
-    def _new_job(self):
-        title, ok = QInputDialog.getText(
-            self, "新建作业", "这次要做什么？（例：按摩棒工厂 11 月选题）")
-        if not ok:
-            return
-        job = self._tf.create(self._book, title)
-        # 新建时拍一份当前各页保存目录的快照，供日后切回来复用
-        self._tf.snapshot_dirs(self._book, job["id"], self._ctx_dirs())
-        self._save_book()
-        self._refresh_job()
-
-    def _ctx_dirs(self) -> dict:
-        """从 AppContext 现成的设置键取各页保存目录（不碰任何页面控件）。"""
-        s = getattr(self.ctx, "settings", {}) or {}
-        return {k: s.get(k, "") for k in self._tf.DIR_ROLE}
-
-    def _on_job_collect(self):
-        """把各页保存目录里最近新增的产物，按角色归位到当前作业对应步骤。"""
-        job = self._tf.active_job(self._book)
-        if not job:
-            self.job_title.setText("先新建一个作业，再归位产物。")
-            return
-        ctx_dirs = self._ctx_dirs()
-        # 也把下载器当前实际用的目录算进去（转录页的扫描就认这个）
-        dl = getattr(getattr(self.ctx, "downloader", None), "save_dir", None)
-        if dl is not None:
-            ctx_dirs["dl_save_dir"] = str(dl) or ctx_dirs.get("dl_save_dir", "")
-        r = self._tf.scan_artifacts(self._book, job["id"], ctx_dirs)
-        self._tf.snapshot_dirs(self._book, job["id"], ctx_dirs)
-        self._save_book()
-        self._refresh_job()
-        if r["attached"]:
-            self.job_title.setText(
-                f"已归位 {r['attached']} 个产物到对应步骤（原文件没动）。")
-        else:
-            self.job_title.setText(
-                "最近 48 小时没有新产物可归位；下载或转录后点这里即可。")
-
-    def _on_job_done(self):
-        job = self._tf.active_job(self._book)
-        nxt = self._tf.next_step(job)
-        if not job or not nxt:
-            return
-        self._tf.mark_step(self._book, job["id"], nxt["key"], done=True)
-        self._save_book()
-        self._refresh_job()
-
-    def _on_job_switch(self):
-        jobs = self._book.get("jobs", [])
-        if not jobs:
-            self._new_job()
-            return
-        names = [f"{j.get('title')}  ({self._tf.progress(j)[0]}/6)" for j in jobs]
-        picked, ok = QInputDialog.getItem(
-            self, "切换作业", "选一个作业：", names, 0, False)
-        if not ok:
-            return
-        idx = names.index(picked) if picked in names else -1
-        if idx >= 0:
-            self._tf.set_active(self._book, jobs[idx]["id"])
-            self._apply_job_dirs(jobs[idx]["id"])
-            self._save_book()
-            self._refresh_job()
-
-    def _apply_job_dirs(self, job_id: str):
-        """把作业的目录快照写回 ctx，让下游页的保存/扫描指到本次作业。
-
-        ★ 只写「当前没有值」的键：客户在设置页手填的目录优先，作业快照
-          只在空着时补位，避免切换作业把客户刚改的设置冲掉。
-        ★ 转录页的 _scan() 读 ctx.downloader.save_dir，所以下载目录快照
-          也同步到下载器实例上，这条跨页链路才算真通。
-        """
-        dirs = self._tf.apply_dirs(self._book, job_id)
-        if not dirs:
-            return
-        s = getattr(self.ctx, "settings", None)
-        if s is None:
-            return
-        for k, v in dirs.items():
-            if not str(s.get(k) or "").strip():
-                s[k] = v
-        # 下载器实例（若已就绪）也跟着指过去
-        dl = getattr(self.ctx, "downloader", None)
-        dl_dir = dirs.get("dl_save_dir")
-        if dl is not None and dl_dir:
-            try:
-                from pathlib import Path
-                dl.save_dir = Path(dl_dir)
-            except Exception:                                  # noqa: BLE001
-                pass
-
-    def _on_job_copy(self):
-        job = self._tf.active_job(self._book)
-        text = self._tf.render_summary(job)
-        try:
-            QApplication.clipboard().setText(text)
-            self.job_title.setText("作业清单已复制，可直接发给同事或贴进笔记。")
-        except Exception:                                      # noqa: BLE001
-            self.job_title.setText(text.splitlines()[0] if text else "")
-
-    def _on_job_delete(self):
-        job = self._tf.active_job(self._book)
-        if not job:
-            return
-        self._tf.delete_job(self._book, job["id"])
-        self._save_book()
-        self._refresh_job()
 
     # ---------------------------------------------------------------- 入场
     def entrance_order(self):
@@ -595,7 +338,7 @@ class HomePage(QWidget):
         ★ 只排 4 个：再多的队列就是那种 AI 味的瀑布流入场。
         ★ 其它页面没有这个方法时，主窗口退回整页淡入。
         """
-        return [w for w in (getattr(self, "title_lab", None),
+        return [w for w in (getattr(self, "hero", None),
                             getattr(self, "_panel_status", None),
                             getattr(self, "_panel_flow", None),
                             getattr(self, "_panel_grid", None)) if w is not None]
@@ -604,7 +347,7 @@ class HomePage(QWidget):
     def refresh(self):
         """刷新授权 / 额度 / 登录状态。每次切回本页都会重跑。"""
         p = palette(self._mode)
-        self.sub.setText(self._greeting())
+        self.hero.set_sub(self._greeting())
 
         # ---- 授权 ----
         st = {}
@@ -685,13 +428,13 @@ class HomePage(QWidget):
             self.quota_card.set_value(
                 f"{free_used}", unit="次",
                 sub="下载与录制免费不限次数", tone="normal", spark=spark)
-            self.usage.set_usage(0, 0, True, "免费版",
-                                 note="下载 · 录制 不限量")
-            self.usage.apply_theme(self._mode)
         elif unlimited:
-            self.quota_card.set_title("今日已用")
+            # ★ 2026-12-03：已激活客户按「真不限量」放行，主数字直接用 ∞，
+            #   而不是写「已用 N 次」—— 客户要的是一眼看到"随便用"的底气。
+            self.quota_card.set_title("采集额度")
             self.quota_card.set_value(
-                f"{used}", unit="次", sub="不限量 · 随便用",
+                "∞", unit="",
+                sub=f"今日已用 {used} 次 · 不限量",
                 tone="normal", spark=spark)
         else:
             left = max(0, limit - used)
@@ -701,57 +444,18 @@ class HomePage(QWidget):
                 f"{left}", unit="次",
                 sub=f"今日已用 {used} 次 · 每天 0 点重置",
                 tone=tone, spark=spark)
-        if state != "free":      # 免费版上面已单独渲染，别再被覆盖回去
-            self.usage.set_usage(used, limit, unlimited, "今日额度")
-            self.usage.apply_theme(self._mode)
 
         # ---- 登录 ----
         cookie = str(self.ctx.settings.get("douyin_cookie") or "")
         logged = ("sessionid" in cookie) or ("sid_tt" in cookie)
         if logged:
             self.login_card.set_value(
-                "已登录", sub="抓取走免费通道，额度消耗更慢", tone="normal")
+                "已登录", sub="可直接抓评论 ·  Cookie 未过期", tone="normal")
         else:
             self.login_card.set_value(
                 "未登录", sub="抓取走付费接口，建议登录后用", tone="warn")
 
-        # ---- 上手检查（三节点） ----
-        # 三个节点分别回答「能不能用 / 抓得贵不贵 / 今天还剩多少」。
-        # 顺序不能换：先授权（否则什么都干不了），再登录（决定成本），
-        # 最后额度（决定今天能跑多少）—— 这也是客户上手时的真实顺序。
-        nodes = []
-        if state == "licensed":
-            nodes.append({"label": "授权", "note": "已激活", "state": "done"})
-        elif state == "trial":
-            days = st.get("days_left")
-            nodes.append({"label": "授权",
-                          "note": f"试用剩 {days:.0f} 天" if days else "试用中",
-                          "state": "warn"})
-        elif state == "free":
-            nodes.append({"label": "授权", "note": "免费版可用", "state": "done"})
-        else:
-            nodes.append({"label": "授权", "note": "未激活", "state": "bad"})
-
-        if logged:
-            nodes.append({"label": "抖音登录", "note": "走免费通道", "state": "done"})
-        else:
-            nodes.append({"label": "抖音登录", "note": "走付费接口", "state": "warn"})
-
-        if state == "free":
-            nodes.append({"label": "今日额度", "note": "不计额度", "state": "done"})
-        elif unlimited:
-            nodes.append({"label": "今日额度", "note": f"已用 {used} 次", "state": "done"})
-        elif limit > 0 and used < limit:
-            left = limit - used
-            nodes.append({"label": "今日额度", "note": f"剩 {left} 次",
-                          "state": "done" if left > limit * 0.3 else "warn"})
-        else:
-            nodes.append({"label": "今日额度", "note": "已用完", "state": "bad"})
-
-        self.timeline.set_nodes(nodes)
-        pending = sum(1 for n in nodes if n["state"] not in ("done",))
-        self.checker.set_meta("全部正常" if pending == 0 else f"{pending} 项待处理")
-
+        # ---- 结论提示：只在需要处理时出现，正常时整条隐藏 ----
         hints = []
         if state == "free":
             # 先说能用的，再说要激活的 —— 上来就一句"用不了"会让客户以为软件坏了
@@ -763,40 +467,32 @@ class HomePage(QWidget):
             hints.append("没登录抖音：作品抓取会走付费接口，同样的数据多花额度。")
         if not unlimited and limit > 0 and used >= limit:
             hints.append("今日额度已用完，明天 0 点自动重置。")
-        self.checker.setToolTip(" · ".join(hints) if hints else "三项都正常，直接点下面的功能开工。")
-        self._style_check_pill(pending)
-        # P2：作业卡每次刷新都重画（含切主题后的进度点颜色）
-        if hasattr(self, "job_dots"):
-            self._refresh_job()
+        self.hints_lab.setText(" · ".join(hints))
+        self.hints_lab.setVisible(bool(hints))
+        wanted = "NoticeWarn" if hints else "NoticeInfo"
+        if self.hints_lab.objectName() != wanted:
+            self.hints_lab.setObjectName(wanted)
+            st = self.hints_lab.style()
+            st.unpolish(self.hints_lab)
+            st.polish(self.hints_lab)
+        self._style_quota_pill(state, used, limit, unlimited)
 
-    def _style_check_pill(self, pending: int):
-        """v2：把「上手检查」的结论做成状态胶囊（绿=全正常 / 琥珀=待处理）。
-
-        ★ 为什么不改 kit.py：DisclosurePanel 被多个页面共用，而「结论胶囊」
-          是工作台驾驶舱的语义特例。这里只接管本页这一颗 meta 标签，
-          取不到就静默退回原来的纯文字，不牵动其它页面。
-        ★ apply_theme() 末尾会重跑 refresh()，所以切主题后 kit 重刷过
-          内联样式也会被这里重新清掉，胶囊不会「切一次深色就消失」。
-        """
-        head = getattr(self.checker, "_head", None)
-        meta = getattr(head, "_meta", None)
-        if meta is None:
-            return
-        meta.setObjectName("StatusPill")
-        meta.setProperty("tone", "ok" if pending == 0 else "warn")
-        meta.setStyleSheet("")          # 清掉 kit 的内联色，交给 QSS 语义类
-        st = meta.style()
-        st.unpolish(meta)               # 属性选择器改了 tone 必须重新 polish
-        st.polish(meta)
-        meta.update()
-
-    def _play_check(self):
-        """展开「上手检查」时让三个节点依次亮起。
-
-        ★ 只在展开时播：如果常驻播放，页面每刷一次额度就闪一遍，
-          那是干扰。动画应该由"用户刚做了个动作"触发，而不是由状态轮询触发。
-        """
-        self.timeline.play()
+    def _style_quota_pill(self, state: str, used: int, limit: int,
+                          unlimited: bool):
+        """右上角额度胶囊：把「今天还剩多少」放在页头，不用滚到指标行才看见。"""
+        p = palette(self._mode)
+        if state == "free":
+            text = "免费版 · 不限量"
+        elif unlimited:
+            text = f"额度 ∞ · 今日已用 {used}"
+        elif limit > 0:
+            text = f"额度 {max(0, limit - used)} · 今日"
+        else:
+            text = "额度 —"
+        self.quota_pill.setText(text)
+        self.quota_pill.setStyleSheet(
+            f"color:{p['sub']};border:1px solid {p['border']};border-radius:7px;"
+            f"padding:5px 9px;font-size:11.5px;background:transparent;")
 
     @staticmethod
     def _greeting() -> str:
@@ -806,36 +502,38 @@ class HomePage(QWidget):
         if h < 6:
             return "这么晚还在忙？先看一眼额度和授权，再开工。"
         if h < 11:
-            return "早上好。先找选题，再扒文案，一天的内容就有了。"
+            return "早上好。粘一条对标链接，文案和素材就都有了。"
         if h < 14:
             return "中午好。数据最好的时段通常在傍晚，现在备稿正好。"
         if h < 18:
-            return "下午好。扒两条对标爆款，晚上发正好赶上流量高峰。"
-        return "晚上好。看看今天的选题，顺手把明天的稿子也备出来。"
+            return "下午好。扒两条对标视频，晚上发正好赶上流量高峰。"
+        return "晚上好。把明天的素材先备好，早上直接开拍。"
 
     # ---------------------------------------------------------------- 主题
     def apply_theme(self, mode: str):
         self._mode = mode
         acid = palette(mode)["acid"]
-        if getattr(self, "_pill", None) is not None:
-            self._pill.apply_theme(mode)
         # ★ 2026-11-10 客户「切深色，工作台右侧颜色不一致」：
         #   这里原来读的是 _PANEL_STATUS（全大写），而 __init__ 里存的是
-        #   _panel_status（小写）⇒ getattr 永远拿到 None ⇒ 整块 GlowPanel
+        #   _panel_status（小写）⇒ getattr 永远拿到 None ⇒ 状态面板
         #   从来没刷过主题，深色下仍是构造时的白底，子控件却已切成浅色字，
         #   于是变成一块「白底白字」的瞎眼面板。属性名必须和构造处一致。
         for panel in (getattr(self, "_panel_status", None),):
-            if panel is not None and hasattr(panel, "apply_theme"):
-                panel.apply_theme(mode)
+            # ★ 2026-11-30：状态区现在是「4 张独立 KPI 卡」的容器（裸 QWidget），
+            #   不再自带 apply_theme；这里只同步它的 mode 标记，真正的重绘
+            #   由下面逐个 _stat_cards 完成。门禁按这个标记判断主题有没有落地。
+            if panel is not None:
+                panel._mode = mode
+                if hasattr(panel, "apply_theme"):
+                    panel.apply_theme(mode)
         for c in self._stat_cards:
             c.apply_theme(mode)
         for c, name in self._card_pairs:
             c.set_icon(nav_icon(name, acid, 24))     # 图标是位图，得手动换色
             c.apply_theme(mode)
-        self.usage.apply_theme(mode)
-        self.flow.apply_theme(mode)
-        self.checker.apply_theme(mode)
-        self.timeline.apply_theme(mode)
+        flow = getattr(self, "flow", None)           # 五步任务流已下线，兼容旧引用
+        if flow is not None:
+            flow.apply_theme(mode)
         # 分隔线是内联色（QSS 的 #HSep 只在首次套主题时生效，
         # 页面内联样式优先级更高），跟着主题重刷一遍
         for f in self.findChildren(QFrame):

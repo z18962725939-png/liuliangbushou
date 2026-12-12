@@ -46,10 +46,10 @@ print("=" * 60)
 
 # ---------------------------------------------------------------- 1) 字符串
 sp = read("gui_qt/pages/settings_page.py")
-check("settings_page 不再传错误参数名 with_logs=with_logs",
-      "with_logs=with_logs" not in sp, "旧 bug 复活会让一键发日志必报打包失败")
-check("settings_page 调用改用 include_logs=",
-      "include_logs=with_logs" in sp)
+check("设置页不再自带反馈打包（板块已下线，统一走侧栏「导出日志」）",
+      "make_support_bundle" not in sp and "with_logs=with_logs" not in sp)
+check("设置页不再有反馈表单控件（feedback 卡已删）",
+      "fb_text" not in sp and "fb_kind" not in sp)
 
 mw = read("gui_qt/main_window.py")
 check("主窗口侧栏有「导出日志」常驻按钮",

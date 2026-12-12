@@ -13,8 +13,8 @@ import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtCore import Qt, QSignalBlocker, QTimer
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -26,19 +26,22 @@ if _PROJECT_ROOT not in sys.path:
 from justoneapi_collector.video_downloader import video_is_downloaded  # noqa: E402
 
 from justoneapi_collector import quota
+from justoneapi_collector import history_store
 from justoneapi_collector.video_downloader import VideoDownloader
 from justoneapi_collector.video_link_import import (find_links_in_text,
                                                     read_links_from_file,
                                                     read_links_from_txt,
                                                     resolve_links)
 
-from ._base import (NullClient, Worker, _feature_ok, confirm_destructive,
-                    connection_diagnosis, danger_button, ensure_visible, guide_banner)
+from ._base import (CardBox, CollapseBox, NullClient, Worker, _feature_ok,
+                    confirm_destructive, connection_diagnosis, danger_button,
+                    ensure_visible, guide_banner, notice_label, page_title)
 
 # ★ 2026-10-31 重建补回：下面这些 import 在源码反向重建时丢失，
 #   页面一打开就 NameError（按 pyflakes 的 undefined name 定位）。
 from gui_qt.widgets.progress import FlowProgressBar
-from gui_qt.widgets.stat import MetricStrip
+from gui_qt.widgets.stat import BigNumber
+from gui_qt.widgets.kit import Segmented
 from ._base import connect_guarded, paid_notice
 
 
@@ -47,6 +50,35 @@ from ._base import connect_guarded, paid_notice
 #   而不是 AttributeError（客户之前看到的是「API异常(AttributeError)」）。
 #   这里保留 _MockClient 这个名字，页面内其余判断与自检脚本不必跟着改。
 _MockClient = NullClient
+
+
+# ★ 2026-12-01 双模式切换：客户原话「最好区分单视频链接和主页账号链接窗口」。
+#   两套能力（单条解析 / 博主采集）本页早已完整实现，缺的只是显式的模式切换。
+#   把「模式 → (输入框 placeholder, 当前模式说明)」抽成模块级纯函数，作为
+#   可独立测试、可整体替换的干净 seam；页面只负责把结果贴到控件上。
+MODE_SINGLE = "single"
+MODE_ACCOUNT = "account"
+
+_MODE_COPY = {
+    MODE_SINGLE: (
+        "粘贴抖音 / 小红书 / 快手 / 视频号作品链接（也认分享文案），一次可以粘多条",
+        "解析一条分享链接，提取无水印直链",
+    ),
+    MODE_ACCOUNT: (
+        "粘贴博主主页 / 账号链接，拉取公开作品列表…",
+        "拉取主页公开作品 → 勾选 → 批量下载 / 转文本",
+    ),
+}
+
+
+def mode_copy(mode: str) -> tuple[str, str]:
+    """模式 → (输入框 placeholder, 当前模式说明)；未知模式回退到单视频模式。
+
+    ★ 纯函数：不读控件、不发信号、不碰后端。single 的 placeholder 沿用
+      现有输入框原文，客户切回单视频时不会觉得说明变了；account 的文案
+      与三核心工作台预览 A 的 setMode('account') 一致。
+    """
+    return _MODE_COPY.get(mode, _MODE_COPY[MODE_SINGLE])
 
 
 def _free_tier_active() -> bool:
@@ -77,6 +109,19 @@ def _fmt_duration(ms) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def _fmt_count(n) -> str:
+    """互动数 → 人话：1.2万 / 3.4亿；0 显示 0（不是占位符）。"""
+    try:
+        n = int(n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n >= 100000000:
+        return f"{n / 100000000:.1f}亿"
+    if n >= 10000:
+        return f"{n / 10000:.1f}万"
+    return str(n)
+
+
 def _resolve_task(worker, downloader, url):
     """后台解析任务（在 Worker 线程中运行）。"""
     worker.emit_log("开始解析链接…")
@@ -97,6 +142,61 @@ def _fmt_size(n) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024.0
     return f"{n:.1f} GB"
+
+
+# ★ 2026-12-05：导出明细的列定义。顺序即 Excel 里的列序，
+#   与列表里的列（平台/标题/点赞/评论/转发/状态）保持同一套口径。
+_EXPORT_HEADERS = ["序号", "平台", "标题", "作者", "视频ID", "时长(秒)",
+                   "点赞", "评论", "转发", "粉丝数", "涨粉量", "统计天数",
+                   "发布时间", "作品链接", "状态"]
+
+_PLATFORM_LABELS = {"douyin": "抖音", "xiaohongshu": "小红书",
+                    "kuaishou": "快手", "weishi": "视频号", "bilibili": "B站"}
+
+
+def _write_rows_xlsx(rows: list, path) -> str:
+    """把已摊平的行写成 .xlsx；返回落盘路径。
+
+    ★ 列宽按「中文按 2 个字符宽」估算 —— openpyxl 不自动排版，不设宽度
+      打开就是一片 ####，客户第一眼会以为导出坏了。
+    """
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "视频数据明细"
+    ws.append(_EXPORT_HEADERS)
+    for c in range(1, len(_EXPORT_HEADERS) + 1):
+        cell = ws.cell(row=1, column=c)
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="FFF2F4F7")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for r in rows:
+        ws.append([r.get(k, "") for k in _EXPORT_HEADERS])
+
+    def _w(text) -> int:
+        return sum(2 if ord(ch) > 127 else 1 for ch in str(text))
+
+    for idx, head in enumerate(_EXPORT_HEADERS, start=1):
+        widest = _w(head)
+        for r in rows:
+            widest = max(widest, _w(r.get(head, "")))
+        ws.column_dimensions[get_column_letter(idx)].width = min(max(8, widest + 4), 60)
+
+    ws.freeze_panes = "A2"
+    if rows:
+        ws.auto_filter.ref = (f"A1:{get_column_letter(len(_EXPORT_HEADERS))}"
+                              f"{len(rows) + 1}")
+    wb.save(path)
+    return str(path)
+
+
+def _export_task(worker, rows, path):
+    """后台导出任务（在 Worker 线程中运行），避免大列表写盘时卡界面。"""
+    worker.emit_log(f"正在写入 {len(rows)} 条视频数据…")
+    return _write_rows_xlsx(rows, path)
 
 
 def _download_task(worker, downloader, videos, media_type="video", should_stop=None):
@@ -148,15 +248,22 @@ def _download_task(worker, downloader, videos, media_type="video", should_stop=N
     def on_chunk(video, downloaded, size):
         d = int(downloaded or 0)
         t = int(size or 0)
+        frac = min(0.999, d / t) if t > 0 else 0.0
         with lock:
             state["bytes"][_key(video)] = [d, t]
             # 留 0.1% 的余量：文件落盘、校验往往还要一会儿，
             # 提前显示 100% 会让客户以为已经能播了
-            state["frac"][_key(video)] = min(0.999, d / t) if t > 0 else 0.0
+            state["frac"][_key(video)] = frac
         now = time.time()
         if now - last_emit[0] < 0.12:      # 约 8 次/秒：够顺滑，也不卡界面
             return
         last_emit[0] = now
+        # ★ 2026-12-05：这一条自己的百分比也发出去 —— 列表里那一行能实时
+        #   从「未下载」变成「下载中 45%」。
+
+        _emit_ip = getattr(worker, "emit_item_progress", None)
+        if _emit_ip is not None:
+            _emit_ip((video, int(frac * 100)))
         done, pct, d_sum, t_sum = _snapshot()
         worker.emit_progress(
             pct, f"已完成 {done}/{total} 条 · {_fmt_size(d_sum)} / {_fmt_size(t_sum)}")
@@ -374,6 +481,10 @@ class VideoDownloadPage(QWidget):
     def __init__(self, ctx=None):
         super().__init__()
         self.ctx = ctx
+        self._mode = "light"          # KPI 卡自己画边框，要跟着主题换色
+        # ★ 2026-12-01：业务模式（单视频链接 / 主页账号链接）。与上面的主题
+        #   模式 _mode（light/dark）分开：这里只决定输入框文案与两组卡片主次。
+        self.mode = MODE_SINGLE
         self._videos: list = []          # 与表格行一一对应的 VideoInfo（演示行为 None）
         self._resolve_worker = None
         self._download_worker = None
@@ -382,6 +493,14 @@ class VideoDownloadPage(QWidget):
         self._batch_bloggers_worker = None  # 多博主串行批量采集（独立 worker，不与单次互斥）
         self._import_worker = None        # 批量导入（Excel / 粘贴链接）解析
         self._import_stop = False
+        self._export_worker = None        # 导出视频数据明细（xlsx）
+        # ★ 2026-12-05：粉丝快照攒批。客户要「涨粉量」——抖音没有给第三方
+        #   查别人日涨粉的公开接口，只能靠自己每天记一次粉丝数再相减。
+        #   这里把刚解析出的视频攒 0.6 秒再一次性落库，避免几百条各写一次。
+        self._pending_snap = []
+        self._snap_timer = QTimer(self)
+        self._snap_timer.setSingleShot(True)
+        self._snap_timer.timeout.connect(self._flush_snap_history)
         # ★ 2026-10-24：单条「解析」识别出输入其实是博主主页链接时暂存于此，
         #   等本轮回调收尾后再启动拉列表（见 _on_resolve_finished）。
         self._pending_blogger_url = ""
@@ -408,6 +527,9 @@ class VideoDownloadPage(QWidget):
         self.downloader = downloader or VideoDownloader(_MockClient(), save_dir=None)
 
         self._build_ui()
+        # ★ 2026-12-01：统一从这里应用初始模式，让 mode_copy 成为文案的
+        #   唯一真相源（不在控件创建处再写一遍同样的中文）。
+        self.set_mode(MODE_SINGLE)
         # 仅演示模式才铺演示行；真实环境中列表从空开始，避免误导
         # ★ 免费档能真下载，铺三行假数据等于骗人（客户会以为那是自己解析出来的）
         if not self._has_real_client() and not self._free_mode():
@@ -415,64 +537,149 @@ class VideoDownloadPage(QWidget):
         if self._free_mode():
             self.status.setText(self._free_status())
         self._sync_actions()
+        self._refresh_stats()
+
+    def set_mode(self, mode: str) -> None:
+        """切换「单视频链接 / 主页账号链接」模式（公共接口）。
+
+        ★ 只叠加文案 / 焦点 / 卡片主次，不改任何后端行为，也**不隐藏、不禁用**
+          任何入口：把主页链接贴进解析框仍由 _on_resolved 自动改道到拉取列表，
+          把单条链接贴进主页框也不会假死（两个入口始终可用）。
+        """
+        key = mode if mode in (MODE_SINGLE, MODE_ACCOUNT) else MODE_SINGLE
+        self.mode = key
+        # ★ 程序化调用 set_mode 时也让按钮选中态跟上；QSignalBlocker 挡住
+        #   set_value 发出的 changed，避免回到本方法形成递归。
+        if self.mode_switch.value() != key:
+            _blocker = QSignalBlocker(self.mode_switch)
+            self.mode_switch.set_value(key)
+            del _blocker
+        placeholder, hint = mode_copy(key)
+        self.url_edit.setPlaceholderText(placeholder)
+        self.mode_hint.setText(hint)
+        single = key == MODE_SINGLE
+        # 两组卡片的主次：卡头说明里标出「当前模式」，两张卡始终都可见可点。
+        self._parse_card.set_hint("服务端解析 · 不用登录"
+                                  + ("　● 当前模式" if single else ""))
+        self._list_card.set_hint("作品 · 喜欢 · 收藏"
+                                 + ("" if single else "　● 当前模式"))
+        # 焦点给到当前模式的主入口（纯视觉引导，不影响任何解析/拉取逻辑）。
+        (self.url_edit if single else self.list_url_edit).setFocus()
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
+        # 设计稿留白：22 / 16，卡与卡之间 14（原来是 18/20/12）
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
         root.setSpacing(16)
 
-        title = QLabel("视频下载")
-        title.setStyleSheet("font-size:18px;font-weight:600;")
-        root.addWidget(title)
+        # ---------- ① 页头：标题 + 一句话说明（说明由 PageHeader 带出） ----------
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("视频下载", self)
+        self._head.add_action(guide_banner("视频下载", self))
+        root.addWidget(self._head)
 
-        # 页面使用引导条（新手直接看到这一页怎么用）
-        root.addWidget(guide_banner("视频下载", self))
+        # ★ 2026-12-06：布局借鉴晨星那套「左侧操作 + 右侧阶段面板」。
+        #   但本页表格有 8 列，硬压成窄右栏会挂横向滚动条（门禁 F 实测超 166px），
+        #   所以只在首屏做左右分栏：左边解析输入，右边流程清单；
+        #   博主采集与下载列表保持整宽，保证表格整列装得下。
+        #   硬约束：所有控件的创建语句与行内布局原样不动（门禁读源码字面量），
+        #   只改卡片挂载点。
+        top_row = QHBoxLayout()
+        top_row.setSpacing(16)
 
-        # 保存目录卡片
-        dir_card = QFrame()
-        dir_card.setObjectName("Card")
-        dl = QHBoxLayout(dir_card)
-        dl.setContentsMargins(16, 16, 16, 16)
-        dl.addWidget(QLabel("保存目录"))
-        default_dir = "D:\\流量捕手\\下载"
-        if self.ctx is not None:
-            default_dir = str(self.ctx.settings.get("dl_save_dir") or default_dir)
-        self.dir_edit = QLineEdit(default_dir)
-        dl.addWidget(self.dir_edit, 1)
-        dl.addWidget(QPushButton("浏览..."))
-        root.addWidget(dir_card)
+        # ---------- ①-b 显式双模式切换：单视频链接 / 主页账号链接 ----------
+        # ★ 2026-12-01：客户原话「最好区分单视频链接和主页账号链接窗口」。
+        #   两套能力（单条解析 / 博主采集）本页早已完整实现，这里只**叠加**
+        #   一层模式切换：改 placeholder / 提示语 / 卡片主次 / 焦点。
+        #   ★ 硬约束：绝不重命名或重构 url_edit / resolve_btn / list_url_edit /
+        #     fetch_list_btn 的声明与布局块（多道门禁按源码字面量读它们），
+        #     也绝不隐藏或禁用任一入口 —— 贴错框仍能自动改道，不会假死。
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(12)
+        self.mode_switch = Segmented(
+            [("单视频链接", MODE_SINGLE), ("主页 / 账号链接", MODE_ACCOUNT)],
+            mode=self._mode)
+        self.mode_switch.setObjectName("LinkModeSwitch")
+        mode_row.addWidget(self.mode_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.mode_hint = QLabel(mode_copy(MODE_SINGLE)[1])
+        self.mode_hint.setObjectName("Caption")
+        self.mode_hint.setWordWrap(True)
+        mode_row.addWidget(self.mode_hint, 1, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(mode_row)
+        connect_guarded(self.mode_switch.changed, lambda k, *_: self.set_mode(k),
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="链接模式切换")
 
-        # ---------- 本批成果（大号数字，2026-10-27） ----------
-        # ★ 为什么要在下载页放一排大号数字
-        #   这一页原来唯一的"进度感"来自底部那一行 12px 的状态文字 ——
-        #   客户批量下 30 条，中途不知道成了几条、废了几条，只能等它跑完。
-        #   数字跳成 30px 之后，"已下载 12 个"扫一眼就知道还剩多少。
-        # ★ 只用来自查，不做任何拦截（不因为额度少就禁用按钮）——
-        #   下载页是免费引流漏斗，拦一次就少一个客户（2026-10-26 的教训）。
-        stat_card = QFrame()
-        stat_card.setObjectName("Card")
-        sl = QVBoxLayout(stat_card)
-        sl.setContentsMargins(18, 14, 18, 12)
-        sl.setSpacing(0)
-        self.stats = MetricStrip(
-            [("待下载", "0", "条", "", None),
-             ("已下载", "0", "个", "", None),
-             ("失败", "0", "条", "", None),
-             ("今日剩余", "—", "次", "", None)],
-            mode="light", size=30, parent=stat_card)
-        sl.addWidget(self.stats)
-        root.addWidget(stat_card)
+        # ---------- ② 本批成果：四张独立 KPI 卡（设计稿 .kpi） ----------
+        # ★ 只回答「我这一批干了多少」，不是全店累计（后者要翻台账）。
+        # ★ 只做自查，不做任何拦截 —— 下载页是免费引流漏斗，拦一次少一个客户。
+        # ★ 2026-12-02：客户要求「视频解析页清爽」，这组统计不再占首屏，
+        #   收进下面的「高级设置」。控件与刷新逻辑保持不变，只换挂载点。
+        krow = QWidget()
+        krow.setStyleSheet("background:transparent;")
+        kh = QHBoxLayout(krow)
+        kh.setContentsMargins(0, 0, 0, 0)
+        kh.setSpacing(16)
+        self.kpi_pending = BigNumber("待下载", "0", unit="条", sub="列表里的条数",
+                                     mode=self._mode, size=25, boxed=True)
+        self.kpi_ok = BigNumber("已下载", "0", unit="个", sub="这一批落地成功",
+                                mode=self._mode, size=25, boxed=True)
+        self.kpi_fail = BigNumber("失败", "0", unit="条", sub="解析 / 下载未成功",
+                                  mode=self._mode, size=25, boxed=True)
+        self.kpi_quota = BigNumber("今日剩余", "—", unit="次", sub="按次扣额度",
+                                   mode=self._mode, size=25, boxed=True)
+        self._kpis = [self.kpi_pending, self.kpi_ok,
+                      self.kpi_fail, self.kpi_quota]
+        for c in self._kpis:
+            kh.addWidget(c, 1)
 
-        # 平台登录 + 链接解析 卡片
-        mid = QFrame()
-        mid.setObjectName("Card")
-        ml = QVBoxLayout(mid)
-        ml.setContentsMargins(16, 16, 16, 16)
+        # 页面使用引导（新手直接看到这一页怎么用）：页头右侧的小入口，
+        # 不再单独占一整行（设计稿的页头只有一行）。
+        # （入口在 page_title 那一行挂到右上角，这里不再 addWidget）
+
+        # ---------- ③ 首屏只留三步：粘链接 → 点解析 → 看结果 ----------
+        # ★ 2026-12-02：客户原话「视频解析的界面太复杂，不够清爽」。
+        #   平台登录 / 批量导入 / 本批统计 / 保存目录全部收进「高级设置」，
+        #   默认收起；首屏只剩一个输入框、一颗主按钮、进度和结果表。
+        parse_card = CardBox("解析链接", "粘贴链接，点「解析」")
+        self._parse_card = parse_card          # 双模式切换要改卡头主次标记
+        ml = parse_card.body()
         ml.setSpacing(12)
+
+        ir = QHBoxLayout()
+        ir.setSpacing(8)
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText(
+            "粘贴抖音 / 小红书 / 快手 / 视频号作品链接（也认分享文案），一次可以粘多条")
+        self.url_edit.returnPressed.connect(self._resolve)
+        ir.addWidget(self.url_edit, 1)
+        self.resolve_btn = QPushButton("解析")
+        self.resolve_btn.setObjectName("Primary")
+        connect_guarded(self.resolve_btn.clicked, lambda *_: self._resolve(), on_error=lambda msg: self.status.setText(msg), label="resolve")
+        ir.addWidget(self.resolve_btn)
+        ml.addLayout(ir)
+
+        # 进度与状态紧贴主按钮 —— 点完立刻看得见反应，不用往下翻。
+        self.progress = FlowProgressBar()
+        self.progress.setValue(0)
+        ml.addWidget(self.progress)
+
+        self.status = QLabel("就绪")
+        self.status.setObjectName("Caption")
+        self.status.setWordWrap(True)
+        ml.addWidget(self.status)
+
+        # ---- 高级设置（默认收起）：平台登录 / 批量导入 / 本批统计 / 保存目录 ----
+        advanced = CollapseBox("高级设置")
 
         lr = QHBoxLayout()
         lr.setSpacing(8)
-        lr.addWidget(QLabel("平台登录"))
+        _plat_lab = QLabel("平台登录")
+        _plat_lab.setObjectName("Caption")
+        # 对齐必须显式给：QLabel 默认竖向 Preferred，旁边一行矮按钮时
+        # 它会被拉成整行高（实测 132px），一行字浮在卡片中间。
+        lr.addWidget(_plat_lab, 0, Qt.AlignmentFlag.AlignVCenter)
         # ★ 2026-10-17 二次改版：原来是「每个平台一套品牌色描边」（抖音红 /
         #   小红书红 / 快手橙）用内联样式写死，两个问题：
         #   ① 内联样式优先级最高，深色主题下白底盖不掉，一排白块浮在黑面板上；
@@ -493,7 +700,10 @@ class VideoDownloadPage(QWidget):
             if disabled:
                 b.setEnabled(False)
                 b.setToolTip("该平台不提供登录入口，作品链接直接粘贴即可解析")
-            connect_guarded(b.clicked, lambda *_: self._login(p, d), on_error=lambda msg: self.status.setText(msg), label="login")
+            connect_guarded(b.clicked,
+                            lambda *_b, p=plat, d=disabled: self._login(p, d),
+                            on_error=lambda msg: self.status.setText(msg),
+                            label="login")
             lr.addWidget(b)
         # ★ 2026-10-25（v1.24.6）：作品解析改成**服务端解析**之后，抖音 /
         #   小红书 / 快手三个平台都能下了，而且**都不需要登录** —— 打开链接的
@@ -509,50 +719,25 @@ class VideoDownloadPage(QWidget):
                          "（形如 tiktok.com/@作者/video/数字ID）。\n"
                          "这里唯一的「抖音」按钮是给「拉取列表」用的 —— "
                          "拉博主作品列表要走浏览器会话，那个必须有抖音登录态。")
-        lr.addWidget(_only)
+        lr.addWidget(_only, 0, Qt.AlignmentFlag.AlignVCenter)
         lr.addStretch()
-        ml.addLayout(lr)
+        advanced.add(lr)
 
-        ir = QHBoxLayout()
-        ir.setSpacing(8)
-        ir.addWidget(QLabel("视频 / 博主链接"))
-        self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText(
-            "粘贴抖音 / 小红书 / 快手 / 视频号作品链接（也认分享文案），一次可以粘多条")
-        self.url_edit.returnPressed.connect(self._resolve)
-        ir.addWidget(self.url_edit, 1)
-        self.resolve_btn = QPushButton("解析")
-        self.resolve_btn.setObjectName("Primary")
-        connect_guarded(self.resolve_btn.clicked, lambda *_: self._resolve(), on_error=lambda msg: self.status.setText(msg), label="resolve")
-        ir.addWidget(self.resolve_btn)
-        ml.addLayout(ir)
-        root.addWidget(mid)
-
-        # 批量导入卡片：「关键词抓取」导出 Excel → 一键批量解析加入下载列表
-        imp_card = QFrame()
-        imp_card.setObjectName("Card")
-        il = QVBoxLayout(imp_card)
-        il.setContentsMargins(16, 16, 16, 16)
-        il.setSpacing(10)
-
+        # 批量导入：Excel / TXT / 粘贴多行（默认收在高级设置里）
         ir0 = QHBoxLayout()
         ir0.setSpacing(8)
-        ir0.addWidget(QLabel("批量导入"))
-        self.import_btn = QPushButton("导入「关键词抓取」Excel")
+        self.import_btn = QPushButton("导入 Excel")
         # 这是"另一条入口"，不是本页主操作：一页里三颗柠檬按钮就没人分得清
         # 该先点哪个。留白描边即可（QSS 默认样式），主操作仍归「解析 / 下载选中」。
         self.import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_btn.setToolTip(
-            "选择在「关键词抓取」页导出的 .xlsx / .csv，自动读取其中的「链接」列，\n"
+            "选择 .xlsx / .csv，自动读取其中的「链接」列，\n"
             "逐条解析后全部加入下方列表并勾选，你只需再点「下载选中」。")
         connect_guarded(self.import_btn.clicked, lambda *_: self._import_excel(), on_error=lambda msg: self.status.setText(msg), label="import excel")
         ir0.addWidget(self.import_btn)
         # ★ v1.24.6：客户原话「批量解析的失败率比较高，可以创建一个导入 txt
         #   格式的按钮，方便需要大批量解析的用户」。做几十上百条时没人愿意
         #   先去 Excel 里拼一张表 —— 记事本一行一条才是真实工作流。
-        #   放在 Excel 按钮右边而不是藏进它的文件类型里：那道文件选择框
-        #   里虽然早就写着 *.txt，但按钮名字叫「导入关键词抓取Excel」，
-        #   手上有 txt 的客户根本不会往那里点。
         self.import_txt_btn = QPushButton("导入 TXT 链接清单")
         self.import_txt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_txt_btn.setToolTip(
@@ -572,30 +757,32 @@ class VideoDownloadPage(QWidget):
         connect_guarded(self.import_stop_btn.clicked, lambda *_: self._stop_import(), on_error=lambda msg: self.status.setText(msg), label="stop import")
         ir0.addWidget(self.import_stop_btn)
         ir0.addStretch()
-        il.addLayout(ir0)
+        advanced.add(ir0)
 
         self.import_links = QPlainTextEdit()
         self.import_links.setFixedHeight(72)
         self.import_links.setPlaceholderText(
             "导入后链接会显示在这里；也可以直接粘贴多行链接（一行一条），再点「解析下方链接」")
-        il.addWidget(self.import_links)
+        advanced.add(self.import_links)
 
-        imp_hint = QLabel(
-            "用法一：在「关键词抓取」页搜到视频后点「导出Excel」，回到本页点「导入…Excel」选中该文件。\n"
-            "用法二：手上有大批量链接时，用记事本一行一条存成 .txt，点「导入 TXT 链接清单」—— "
-            "几百条也不用整理表格。\n"
-            "同一视频重复出现会自动去重；解析失败的会单独列出原因，不影响其余视频。"
-        )
-        imp_hint.setStyleSheet("color:#6B7280;font-size:12px;")
-        imp_hint.setWordWrap(True)
-        il.addWidget(imp_hint)
-        root.addWidget(imp_card)
+        imp_hint = notice_label(
+            "手上有大批量链接时：用记事本一行一条存成 .txt 直接导入，或选择 Excel / CSV。"
+            "重复链接自动去重，解析失败的单列原因，不影响其余视频。", "info")
+        advanced.add(imp_hint)
+
+        # 本批统计也收进高级设置（默认收起，不抢首屏）
+        advanced.add(krow)
+        ml.addWidget(advanced)
+        top_row.addWidget(parse_card, 1)
+        stages_box = self._build_stages()
+        stages_box.setFixedWidth(310)
+        top_row.addWidget(stages_box, 0)
+        root.addLayout(top_row)
 
         # 博主列表批量拉取卡片（作品 / 喜欢 / 收藏 一键拉取）
-        list_card = QFrame()
-        list_card.setObjectName("Card")
-        ll = QVBoxLayout(list_card)
-        ll.setContentsMargins(16, 16, 16, 16)
+        list_card = CardBox("博主采集", "作品 · 喜欢 · 收藏")
+        self._list_card = list_card            # 双模式切换要改卡头主次标记
+        ll = list_card.body()
         ll.setSpacing(10)
 
         lr2 = QHBoxLayout()
@@ -633,7 +820,8 @@ class VideoDownloadPage(QWidget):
         self.list_url_edit.returnPressed.connect(self._fetch_list)
         lr2.addWidget(self.list_url_edit, 1)
         self.fetch_list_btn = QPushButton("拉取列表")
-        self.fetch_list_btn.setObjectName("Primary")
+        # ★ 2026-12-06 全局按钮层级：一页只留「入口（解析）+ 收尾（下载选中）」
+        #   两个主色，采集类中间动作降为描边 —— 四个橙色按钮并排时客户不知道先点哪个。
         connect_guarded(self.fetch_list_btn.clicked, lambda *_: self._fetch_list(), on_error=lambda msg: self.status.setText(msg), label="fetch list")
         lr2.addWidget(self.fetch_list_btn)
         ll.addLayout(lr2)
@@ -645,7 +833,9 @@ class VideoDownloadPage(QWidget):
         lr3.setSpacing(8)
         lr3.addWidget(QLabel("批量采集："))
         self.batch_urls_edit = QPlainTextEdit()
-        self.batch_urls_edit.setFixedHeight(58)
+        # ★ 2026-12-07：58px 装不下 3 行提示，第三行被裁一半；与「导入链接」
+        #   的 72px 对齐，三条示例都能看全。
+        self.batch_urls_edit.setFixedHeight(72)
         self.batch_urls_edit.setPlaceholderText(
             "一行一位博主主页链接（抖音/快手均可），例如：\n"
             "https://www.douyin.com/user/MS4w…\nhttps://www.kuaishou.com/profile/3x…")
@@ -654,7 +844,6 @@ class VideoDownloadPage(QWidget):
             "平台/列表类型沿用上方选择；各博主作品合并去重后进下方表格。")
         lr3.addWidget(self.batch_urls_edit, 1)
         self.batch_fetch_btn = QPushButton("批量采集博主")
-        self.batch_fetch_btn.setObjectName("Primary")
         self.batch_fetch_btn.setToolTip(
             "按行粘贴多位博主主页链接，逐个采集作品并合并进下载列表（失败的不影响其他位）")
         connect_guarded(self.batch_fetch_btn.clicked,
@@ -663,32 +852,66 @@ class VideoDownloadPage(QWidget):
         lr3.addWidget(self.batch_fetch_btn)
         ll.addLayout(lr3)
 
-        hint = QLabel(
-            "提示：「喜欢 / 收藏」仅抖音支持且需先在「设置 → 抖音登录」扫码登录；"
-            "留空链接则拉取【登录账号本人】的喜欢 / 收藏。\n"
-            "快手：只拉「作品」，粘贴快手博主主页链接即可 —— 走云端接口，"
-            "无需登录、不会弹浏览器窗口。\n"
-            "★ 多位博主：把主页链接一行一个粘到「批量采集」框，点「批量采集博主」——"
-            "按上面的平台/列表类型逐个采集，作品自动去重合并，某位失败不影响其他位。"
-            "抖音博主会串行打开浏览器，请勿中途关闭窗口。\n"
-            "浏览器会话抓取会自动打开一个 Chrome/Edge 窗口并滚动加载页面（抖音风控较严，"
-            "这是目前唯一稳定的方式），抓取期间请勿关闭该窗口。结果会加入下方列表，勾选后「下载选中」。"
-        )
-        hint.setStyleSheet("color:#6B7280;font-size:12px;")
-        hint.setWordWrap(True)
+        hint = notice_label(
+            "「喜欢 / 收藏」仅抖音支持，需先在「设置 → 抖音登录」扫码；"
+            "留空链接 = 拉登录账号本人。快手只拉作品，走云端接口、免登录。"
+            "多博主：主页链接一行一个粘进「批量采集」框，串行采集、自动去重合并。",
+            "info")
+        hint.setToolTip(
+            "浏览器会话抓取会自动打开 Chrome/Edge 窗口并滚动加载页面"
+            "（抖音风控较严，这是目前唯一稳定的方式），抓取期间请勿关闭该窗口。\n"
+            "抖音博主会串行打开浏览器；某位失败不影响其他位。\n"
+            "结果会加入下方列表，勾选后点「下载选中」。")
         ll.addWidget(hint)
         # ★ 信号必须等 list_type_combo / use_browser_chk 都建好再连：
         #   addItem 首项会让 currentIndex 从 -1 变 0 并立刻发一次信号，
         #   连早了会在槽里摸到不存在的属性，把整个 _build_ui 炸断。
         self.blogger_platform_combo.currentIndexChanged.connect(
             self._on_blogger_platform_changed)
+        # 博主采集这一卡的行内控件太宽（平台/类型/登录态/主页链接/按钮），
+        # 塞进 372 的左栏会横向溢出，所以让它整宽横在页面上方；
+        # 两栏只分「解析输入」和「下载结果」。
         root.addWidget(list_card)
+
+        # ---------- ④ 下载列表：整宽卡（卡头 + 工具栏 + 进度 + 表格） ----------
+        dl_card = CardBox("下载列表", "勾选后点「下载选中」")
+        dl = dl_card.body()
+        dl.setSpacing(10)
+
+        # ★ 2026-12-04：保存目录原来塞在「采集」卡的高级设置里，客户在下载列表
+        #   找不到，以为没有这个选项。现在提到下载列表卡顶部，一眼可见。
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        _dir_lab = QLabel("保存到")
+        _dir_lab.setObjectName("Caption")
+        dir_row.addWidget(_dir_lab)
+        default_dir = "D:\\流量捕手\\下载"
+        if self.ctx is not None:
+            default_dir = str(self.ctx.settings.get("dl_save_dir") or default_dir)
+        self.dir_edit = QLineEdit(default_dir)
+        self.dir_edit.setToolTip("下载文件落盘目录（留给已有逻辑读写，别删）")
+        dir_row.addWidget(self.dir_edit, 1)
+        _browse = QPushButton("浏览...")
+        _browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        connect_guarded(_browse.clicked, lambda *_: self._choose_dir(),
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="choose dir")
+        dir_row.addWidget(_browse)
+        connect_guarded(self.dir_edit.editingFinished, lambda *_: self._apply_save_dir(),
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="apply dir")
+        dl.addLayout(dir_row)
 
         # 操作工具栏
         tb = QHBoxLayout()
         tb.setSpacing(8)
         self.sel_all = QCheckBox("全选")
-        connect_guarded(self.sel_all.clicked, lambda checked=False, *_: self._toggle_all(checked), on_error=lambda msg: self.status.setText(msg), label="toggle all")
+        # ★ 2026-12-05：客户报「全选点了没反应」。根因是 clicked 信号经守卫
+        #   转发后拿不到 checked 实参（拿到的是默认 False），于是每次点都走
+        #   「取消全选」分支。改用 toggled —— 它一定带新状态，不再靠默认值。
+        connect_guarded(self.sel_all.toggled,
+                        lambda checked=False: self._toggle_all(bool(checked)),
+                        on_error=lambda msg: self.status.setText(msg), label="toggle all")
         tb.addWidget(self.sel_all)
         tb.addStretch()
         self.archive = QCheckBox("下载后归档到项目素材库")
@@ -699,46 +922,138 @@ class VideoDownloadPage(QWidget):
         self.clear_btn.setToolTip("清空下方待下载列表（不会删除已经下载到本地的文件）")
         connect_guarded(self.clear_btn.clicked, lambda *_: self._clear_list(), on_error=lambda msg: self.status.setText(msg), label="clear list")
         tb.addWidget(self.clear_btn)
+        # ★ 2026-12-05：客户要「导出 Excel 明细」—— 把这个对标账号整批视频的
+        #   点赞 / 评论 / 转发 一次性摊到表格里，方便复盘时排序、对比、存档。
+        self.export_btn = QPushButton("导出 Excel 明细")
+        self.export_btn.setToolTip(
+            "把列表里全部视频导出成 Excel（含点赞/评论/转发/发布时间/作品链接），"
+            "用于对标账号数据复盘；演示行不导出")
+        connect_guarded(self.export_btn.clicked, lambda *_: self._export_excel(),
+                        on_error=lambda msg: self.status.setText(msg), label="export excel")
+        tb.addWidget(self.export_btn)
+        dl.addLayout(tb)
+
+        # ★ 2026-12-06：右栏变窄后，原来一行塞七个控件会横向顶出窗口。
+        #   拆成两行：上一行「选/归档/清空/导出」，下一行「内容类型 + 主按钮」。
+        #   「下载选中」放右下角，跟客户视线终点的动作一致。
+        tb2 = QHBoxLayout()
+        tb2.setSpacing(8)
         # 下载内容类型选择：视频 / 音频 / 图文 / 文案
-        tb.addWidget(QLabel("下载内容"))
+        tb2.addWidget(QLabel("下载内容"))
         self.media_combo = QComboBox()
         self.media_combo.addItem("视频", "video")
         self.media_combo.addItem("音频(抽mp3)", "audio")
         self.media_combo.addItem("图文(图集)", "image")
         self.media_combo.addItem("文案", "text")
         self.media_combo.setToolTip("视频=无水印mp4；音频=从视频抽取mp3；图文=下载图集图片；文案=仅保存文字")
-        tb.addWidget(self.media_combo)
+        tb2.addWidget(self.media_combo)
+        tb2.addStretch(1)
         self.download_btn = QPushButton("下载选中")
         self.download_btn.setObjectName("Primary")
         connect_guarded(self.download_btn.clicked, lambda *_: self._on_download_button(), on_error=lambda msg: self.status.setText(msg), label="on download button")
-        tb.addWidget(self.download_btn)
-        root.addLayout(tb)
+        tb2.addWidget(self.download_btn)
+        dl.addLayout(tb2)
 
-        # ★ v1.14.4：进度条与状态文字从表格下方移到「下载选中」正下方。
-        #   原来它俩排在表格之后 —— 批量导入几十条时表格很高，进度条被顶到
-        #   视口外，客户点完按钮只看到按钮变灰、进度条在屏幕下面看不到，
-        #   这正是「进度条不够明显」的一半原因。
-        self.progress = FlowProgressBar()
-        self.progress.setValue(0)
-        root.addWidget(self.progress)
+        # ★ 2026-12-05：下载列表自己的**总进度条**。客户要「一边下一边看到整体
+        #   走到哪了」，不该把视线挪回上面「解析链接」卡里那一条。两条都跟同
+        #   一个进度信号走：上面那条负责解析，这条负责本批下载。
+        self.dl_progress = FlowProgressBar()
+        self.dl_progress.setRange(0, 100)
+        self.dl_progress.setValue(0)
+        dl.addWidget(self.dl_progress)
 
-        self.status = QLabel("就绪")
-        root.addWidget(self.status)
+        # 进度条与状态文字已在「解析链接」卡里创建（紧贴主按钮），
+        # 下载时复用同一组控件，不再重复创建。
 
         # 视频表格
         # ★ 2026-11-19：加第 5 列「状态」，直接显示这条在保存目录里是否已下载。
         #   判断走 video_is_downloaded —— 与下载器真正跳过下载的文件名判据同源。
-        self.table = QTableWidget(0, 5)
+        # ★ 2026-12-05：再加 点赞 / 评论 / 转发 三列 —— 客户拉主页列表或解析单条
+        #   时就能直接看到互动数据，不用再去抖音里一个个翻。
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            ["选择", "平台", "标题", "时长 / 大小", "状态"])
+            ["选择", "平台", "标题", "时长 / 大小", "点赞", "评论", "转发", "状态"])
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        root.addWidget(self.table, 1)
+        for _c in (0, 3, 4, 5, 6, 7):
+            hh.setSectionResizeMode(_c, QHeaderView.ResizeMode.Fixed)
+        # ★ 2026-12-06：右栏收窄后，按内容自适应会把 8 列撑到 900+，
+        #   表格底部因此挂横向滚动条（门禁 F 直接判死）。改成固定列宽：
+        #   数字列只要放得下「1.2万」和「下载中 45%」，标题列吃掉剩余宽度。
+        for _c, _w in ((0, 52), (1, 60), (3, 112), (4, 64), (5, 64), (6, 64), (7, 86)):
+            self.table.setColumnWidth(_c, _w)
+        # ★ 2026-11-30：给表格一个像样的最小高度。一页内容变多之后，Qt 会把
+        #   表格压到只剩一行表头（实测 70px），列表反而看不见 —— 宁可让
+        #   页面滚动，也不要吃掉「列表」这块唯一的主内容。
+        self.table.setMinimumHeight(240)
+        dl.addWidget(self.table, 1)
+        # 手动改某一行的勾选后，「全选」框要跟着对（全勾才亮）
+        connect_guarded(self.table.itemChanged, self._on_table_item_changed,
+                        on_error=lambda msg: self.status.setText(msg),
+                        label="表格勾选")
+        root.addWidget(dl_card, 1)
 
 
+
+    def _build_stages(self) -> QWidget:
+        """三段式流程清单：解析 → 挑选 → 下载，圆点跟着真实进度变色。
+
+        为什么用「圆点 + 状态词」而不是再加一根进度条：客户看这一页最常问的是
+        「我现在该干嘛」，不是「走到 47% 了」。右边已经有两条进度条负责百分比，
+        这里只回答阶段。
+        """
+        box = CardBox("流程", "跟着圆点走")
+        lay = box.body()
+        lay.setSpacing(10)
+        self._stage_rows: list[tuple[QLabel, QLabel]] = []
+        stages = [
+            ("解析链接", "粘链接点解析，先把清单拿到"),
+            ("挑选视频", "勾选要下的，或用「全选」"),
+            ("下载文件", "点「下载选中」，进度在右上"),
+        ]
+        for title, sub in stages:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            dot = QLabel("●")
+            dot.setStyleSheet("color:#8a8f98; font-size:13px;")
+            row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            t = QLabel(title)
+            t.setStyleSheet("font-weight:600;")
+            col.addWidget(t)
+            s = QLabel(sub)
+            s.setObjectName("Caption")
+            s.setWordWrap(True)
+            col.addWidget(s)
+            row.addLayout(col, 1)
+            st = QLabel("未开始")
+            st.setObjectName("Caption")
+            row.addWidget(st, 0, Qt.AlignmentFlag.AlignTop)
+            lay.addLayout(row)
+            self._stage_rows.append((dot, st))
+        return box
+
+    def _stage(self, idx: int, state: str) -> None:
+        """state: wait / run / done —— 只改圆点颜色和状态词，不碰业务逻辑。
+
+        颜色取自 theme.py 的语义色，不再在页面里写十六进制：同一套「进行中=橙、
+        完成=青绿」以后可以原样搬到直播监控和转录页。
+        """
+        rows = getattr(self, "_stage_rows", None)
+        if not rows or idx >= len(rows):
+            return
+        from ..theme import STAGE_DONE, STAGE_RUN, STAGE_WAIT
+        color = {"run": STAGE_RUN, "done": STAGE_DONE}.get(state, STAGE_WAIT)
+        text = {"run": "进行中", "done": "完成"}.get(state, "未开始")
+        dot, st = rows[idx]
+        dot.setStyleSheet(f"color:{color}; font-size:13px;")
+        st.setText(text)
+
+    def _reset_stages(self) -> None:
+        for i in range(len(getattr(self, "_stage_rows", []) or [])):
+            self._stage(i, "wait")
 
     # ------------------------------------------------------- 状态 / 提示
     def _has_real_client(self) -> bool:
@@ -880,9 +1195,19 @@ class VideoDownloadPage(QWidget):
                 "建议点「浏览」换成可写的位置。")
         if self.ctx is not None:
             self.ctx.settings["dl_save_dir"] = d
+            self.ctx.save_settings()
         # ★ 2026-11-19：换保存目录后，每行「是否已下载」的判据目录变了，整表重算
         if hasattr(self, "table") and self.table is not None:
             self._refresh_all_status()
+
+    def _choose_dir(self):
+        """「浏览...」：选一个目录并立刻生效（原来这颗按钮没有接线，点了没反应）。"""
+        start = self.dir_edit.text().strip() or str(Path.home())
+        d = QFileDialog.getExistingDirectory(self, "选择下载保存目录", start)
+        if not d:
+            return
+        self.dir_edit.setText(d)
+        self._apply_save_dir()
 
     def _login(self, platform, disabled):
         if disabled:
@@ -894,7 +1219,7 @@ class VideoDownloadPage(QWidget):
     def _import_excel(self):
         """选 Excel / CSV → 读出链接 → 自动批量解析并加入下载列表。"""
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择「关键词抓取」导出的表格", "",
+            self, "选择要导入的表格", "",
             "表格文件 (*.xlsx *.xlsm *.csv *.txt);;所有文件 (*.*)")
         if not path:
             return
@@ -907,7 +1232,7 @@ class VideoDownloadPage(QWidget):
             QMessageBox.information(
                 self, "没找到视频链接",
                 "这个文件里没有识别到可用的视频链接。\n\n"
-                "请确认它是「关键词抓取」页导出的 Excel（表头含「链接」列）；"
+                "请确认它是含链接列的表格（表头含「链接」列）；"
                 "也可以直接把链接粘贴到下方文本框，再点「解析下方链接」。")
             self.status.setText("导入的文件里没有链接")
             return
@@ -1150,6 +1475,7 @@ class VideoDownloadPage(QWidget):
         self.progress.setRange(0, 0)   # 0/0 = 忙碌指示
 
         w = Worker(_resolve_task, self.downloader, url)
+        self._stage(0, "run")
         # ★ 必须走 connect_guarded：解析成功后的列表填充一旦抛异常，
         #   直接 connect 会让界面永远停在「正在解析，请稍候…」（客户现场）。
         connect_guarded(w.done, self._on_resolved,
@@ -1160,6 +1486,7 @@ class VideoDownloadPage(QWidget):
         w.start()
 
     def _on_resolved(self, result):
+        self._stage(0, "done")
         try:
             info, reason = result
         except Exception:  # noqa: BLE001
@@ -1485,6 +1812,10 @@ class VideoDownloadPage(QWidget):
         it = self.table.item(r, 0)
         if it is not None:
             it.setCheckState(Qt.CheckState.Checked)   # 新解析出的默认勾选，便于直接下载
+        # 攒一条粉丝快照（0.6 秒后成批落库，见 _flush_snap_history）
+        self._pending_snap.append(info)
+        if not self._snap_timer.isActive():
+            self._snap_timer.start(600)
         self._sync_actions()
 
     # ----------------------------------------------------------- 下载
@@ -1520,10 +1851,20 @@ class VideoDownloadPage(QWidget):
         self._apply_save_dir()
         # ★ 运行中按钮保持可点，文案改「停止」（不 setEnabled(False) 代替控制）
         self._download_stop = False
+        self._stage(1, "done")
+        self._stage(2, "run")
         self.download_btn.setEnabled(True)
         self.download_btn.setText("停止")
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.dl_progress.setRange(0, 100)
+        self.dl_progress.setValue(0)
+        # 排队的行先标「等待中」：客户一眼能看到这一批都进了队列，
+        # 正在下的那条随后会变成「下载中 45%」。
+        for r in rows:
+            it_st = self.table.item(r, 7)
+            if it_st is not None and r < len(self._videos) and self._videos[r] is not None:
+                it_st.setText("等待中")
         self.status.setText(
             f"正在下载第 0/{len(picked)} 条…（点「停止」可中止，已发出的会跑完）")
 
@@ -1538,6 +1879,9 @@ class VideoDownloadPage(QWidget):
         # 逐条完成 → 实时 +1（数字滚动 + 该行状态列同步）
         connect_guarded(w.item_done, self._on_dl_item,
                         on_error=self._slot_failed, label="逐条下载计数")
+        # 逐条进度 → 把那一行状态写成「下载中 45%」（2026-12-05）
+        connect_guarded(w.item_progress, self._on_dl_item_progress,
+                        on_error=self._slot_failed, label="逐条下载进度")
         connect_guarded(w.done, self._on_downloaded,
                         on_error=self._slot_failed, label="下载结果")
         connect_guarded(w.error, lambda m: self.status.setText(f"下载出错：{m}"))
@@ -1548,8 +1892,29 @@ class VideoDownloadPage(QWidget):
     def _on_dl_progress(self, pct, msg):
         self.progress.setRange(0, 100)
         self.progress.setValue(int(pct))
+        # 下载列表里那条总进度条跟同一个信号走，两边永远一致
+        self.dl_progress.setRange(0, 100)
+        self.dl_progress.setValue(int(pct))
         if msg:
             self.status.setText(msg)
+
+    def _on_dl_item_progress(self, payload):
+        """逐条进度：把对应行的「状态」列写成「下载中 45%」。
+
+        ★ 用 `is` 身份匹配，理由同 _refresh_one_video_status：同一 id 可能在
+          列表里出现多次，按 id 相等会刷错行。
+        """
+        try:
+            video, pct = payload
+            text = f"下载中 {max(0, min(99, int(pct)))}%"
+            for r, v in enumerate(self._videos):
+                if v is video:
+                    it = self.table.item(r, 7)
+                    if it is not None:
+                        it.setText(text)
+                    return
+        except Exception:                                    # noqa: BLE001
+            pass
 
     def _on_dl_item(self, payload):
         """逐条下载完成：实时累加计数 + 刷新该行状态（任务进行中就可见）。
@@ -1574,6 +1939,7 @@ class VideoDownloadPage(QWidget):
             pass
 
     def _on_downloaded(self, results):
+        self._stage(2, "done")
         ok = sum(1 for item in results if item and item[1] and not item[2])
         fail = len(results) - ok
         # ★ 2026-11-19 对账：逐条信号边跑边加过了（_live_ok/_live_fail），
@@ -1666,14 +2032,14 @@ class VideoDownloadPage(QWidget):
           免费档不限量，说"剩余"等于撒谎；而且免费版状态栏不许出现"额度"
           二字（_probe_free_edition 有断言，别改回去）。
         """
-        strip = getattr(self, "stats", None)
-        if strip is None:
+        k = getattr(self, "kpi_pending", None)
+        if k is None:
             return
         try:
             rows = self.table.rowCount()
-            strip.cell(0).set_value(f"{rows}", "条")
-            strip.cell(1).set_value(f"{self._stat_ok}", "个")
-            strip.cell(2).set_value(f"{self._stat_fail}", "条",
+            self.kpi_pending.set_value(f"{rows}", "条")
+            self.kpi_ok.set_value(f"{self._stat_ok}", "个")
+            self.kpi_fail.set_value(f"{self._stat_fail}", "条",
                                     tone=("bad" if self._stat_fail else "normal"))
         except Exception:                                    # noqa: BLE001
             pass
@@ -1683,16 +2049,23 @@ class VideoDownloadPage(QWidget):
             unlimited = bool(s.get("unlimited")) or self._free_mode()
             used = int(s.get("used") or 0)
             left = int(s.get("remaining") or 0) if not unlimited else 0
-            cell = strip.cell(3)
+            cell = self.kpi_quota
             if unlimited:
-                cell.set_title("今日已用")
-                cell.set_value(f"{used}", "次")
+                # ★ 2026-12-03：已激活客户真不限量 —— 主数字用 ∞，别写死次数。
+                cell.set_title("采集额度")
+                cell.set_value("∞", "", sub=f"今日已用 {used} 次 · 不限量")
             else:
                 cell.set_title("今日剩余")
                 cell.set_value(f"{left}", "次",
                                tone=("warn" if left <= 5 else "normal"))
         except Exception:                                    # noqa: BLE001
             pass
+
+    def apply_theme(self, mode: str):
+        """KPI 卡是自己画的（boxed），换主题时要单独重刷一遍。"""
+        self._mode = mode
+        for c in getattr(self, "_kpis", []):
+            c.apply_theme(mode)
 
     def _empty_action(self):
         """空态按钮的落点：把光标送进「视频 / 博主链接」输入框。
@@ -1721,6 +2094,9 @@ class VideoDownloadPage(QWidget):
         """按列表状态同步控件可用性：空列表时禁用「下载选中 / 清空列表」。"""
         has_rows = self.table.rowCount() > 0
         self.clear_btn.setEnabled(has_rows)
+        # 导出中别因列表有行就误启用（和下载按钮同一条规则）
+        if self._export_worker is None or not self._export_worker.isRunning():
+            self.export_btn.setEnabled(has_rows)
         # 下载中不要因列表有行就误启用
         if self._download_worker is None or not self._download_worker.isRunning():
             self.download_btn.setEnabled(has_rows)
@@ -1743,6 +2119,206 @@ class VideoDownloadPage(QWidget):
             f"已选中 {self.table.rowCount()} 条" if checked else "已取消全选"
         )
 
+    def _sync_select_all(self):
+        """让「全选」框反映真实勾选情况：整表都勾上才亮，否则保持空。
+
+        ★ 用 QSignalBlocker 挡住 setChecked 触发的 toggled，否则会反过来
+          再跑一次 _toggle_all，把客户刚手动取消的那一行又勾回去。
+        """
+        n = self.table.rowCount()
+        all_checked = n > 0
+        for r in range(n):
+            it = self.table.item(r, 0)
+            if it is None or it.checkState() != Qt.CheckState.Checked:
+                all_checked = False
+                break
+        with QSignalBlocker(self.sel_all):
+            self.sel_all.setChecked(all_checked)
+
+    def _on_table_item_changed(self, item):
+        """表里任意一行的勾选框被手动改过 → 重算「全选」的外观。"""
+        if item is not None and item.column() == 0:
+            self._sync_select_all()
+
+    # ----------------------------------------------------------- 导出明细
+    def _flush_snap_history(self):
+        """把攒下的视频一次性写进本地历史库（粉丝数 + 互动数）。
+
+        ★ 为什么要有（2026-12-05 客户要「涨粉量」）
+          抖音没有面向第三方的「任意账号日涨粉」公开接口：官方接口只返回
+          「授权给你自己的号」，星图 / 第三方数据平台的日涨粉接口全是付费的。
+          唯一免费且真实的办法，就是每次解析时把粉丝数记一笔，用两次记录
+          的差算涨粉 —— 这本账存在客户自己电脑上，也就是 history.db。
+        """
+        pending, self._pending_snap = self._pending_snap, []
+        if not pending:
+            return
+        try:
+            posts, authors = [], {}
+            for v in pending:
+                plat = str(getattr(v, "platform", "") or "douyin")
+                vid = str(getattr(v, "video_id", "") or "")
+                if not vid:
+                    continue
+                sec = str(getattr(v, "sec_uid", "") or "")
+                fans = int(getattr(v, "follower_count", 0) or 0)
+                posts.append({
+                    "platform": plat, "post_id": vid,
+                    "title": str(getattr(v, "desc", "") or ""),
+                    "author_id": sec,
+                    "author_name": str(getattr(v, "author", "") or ""),
+                    "author_fans": fans,
+                    "digg": int(getattr(v, "digg_count", 0) or 0),
+                    "comment": int(getattr(v, "comment_count", 0) or 0),
+                    "collect": 0,
+                    "share": int(getattr(v, "share_count", 0) or 0),
+                    "play": 0,
+                    "duration": int(getattr(v, "duration", 0) or 0),
+                    "publish_ts": int(getattr(v, "create_time", 0) or 0),
+                    "url": str(getattr(v, "share_url", "") or ""),
+                })
+                if sec and fans > 0:
+                    authors[sec] = {
+                        "platform": plat, "author_id": sec,
+                        "nickname": str(getattr(v, "author", "") or ""),
+                        "fans": fans,
+                    }
+            history_store.snap_posts(posts, source="视频下载")
+            if authors:
+                history_store.snap_authors(list(authors.values()), source="视频下载")
+        except Exception:                                # noqa: BLE001
+            pass      # 落库是附加价值，绝不能把解析/界面拖垮
+
+    def _export_rows(self) -> list:
+        """把列表里的真实视频摊平成导出用的行（演示行跳过）。
+
+        ★ 点赞/评论/转发的显示口径与表格一致：三列全 0 时留空，
+          不写 0 —— 0 是"真的没人赞"，空才是"这条通道没给数据"。
+        """
+        import datetime
+
+        # 导出前先把攒着的快照落库，保证「今天这个点」已经进粉丝曲线
+        self._flush_snap_history()
+        trend_cache = {}
+
+        def _trend(plat, sec):
+            key = (plat, sec)
+            if key not in trend_cache:
+                try:
+                    trend_cache[key] = (history_store.author_trend(plat, sec, days=90)
+                                        if sec else [])
+                except Exception:                        # noqa: BLE001
+                    trend_cache[key] = []
+            return trend_cache[key]
+
+        rows = []
+        for r in range(self.table.rowCount()):
+            video = self._videos[r] if r < len(self._videos) else None
+            if video is None:
+                continue
+            plat = str(getattr(video, "platform", "") or "")
+            counts = (int(getattr(video, "digg_count", 0) or 0),
+                      int(getattr(video, "comment_count", 0) or 0),
+                      int(getattr(video, "share_count", 0) or 0))
+            has_stats = any(counts)
+            ts = int(getattr(video, "create_time", 0) or 0)
+            created = ""
+            if ts > 0:
+                try:
+                    created = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+                except (OSError, ValueError, OverflowError):
+                    created = ""
+            vid = str(getattr(video, "video_id", "") or "")
+            link = str(getattr(video, "share_url", "") or "")
+            if not link and vid:
+                link = (f"https://www.douyin.com/video/{vid}" if plat in ("", "douyin")
+                        else "")
+            title = ""
+            cell = self.table.item(r, 2)
+            if cell is not None:
+                title = cell.text()
+            title = title or str(getattr(video, "desc", "") or "")
+            # 状态列直接取表格里那一格，保证 Excel 与客户眼前看到的一致；
+            # 万一那格还没写（构造中途），才回退到同源判断。
+            st = self.table.item(r, 7)
+            status = st.text() if st is not None else ""
+            if status not in ("已下载", "未下载"):
+                status = ("已下载" if video_is_downloaded(video, self._save_dir_for_status())
+                          else "未下载")
+            # 粉丝 / 涨粉：取该账号在本地历史库里的首个与最新快照相减。
+            # 只有一天记录时不编数字 —— 留空比写 0 诚实（0 会被当成"没涨粉"）。
+            sec = str(getattr(video, "sec_uid", "") or "")
+            trend = _trend(plat, sec)
+            fans = (trend[-1]["fans"] if trend
+                    else int(getattr(video, "follower_count", 0) or 0))
+            grow = span = ""
+            if len(trend) >= 2 and trend[0]["fans"] > 0:
+                grow = trend[-1]["fans"] - trend[0]["fans"]
+                try:
+                    d0 = datetime.date.fromisoformat(trend[0]["day"])
+                    d1 = datetime.date.fromisoformat(trend[-1]["day"])
+                    span = (d1 - d0).days
+                except ValueError:
+                    span = ""
+            rows.append({
+                "序号": len(rows) + 1,
+                "平台": _PLATFORM_LABELS.get(plat, plat or "—"),
+                "标题": title,
+                "作者": str(getattr(video, "author", "") or ""),
+                "视频ID": vid,
+                "时长(秒)": int((int(getattr(video, "duration", 0) or 0)) / 1000) or "",
+                "点赞": counts[0] if has_stats else "",
+                "评论": counts[1] if has_stats else "",
+                "转发": counts[2] if has_stats else "",
+                "粉丝数": fans or "",
+                "涨粉量": grow,
+                "统计天数": span,
+                "发布时间": created,
+                "作品链接": link,
+                "状态": status,
+            })
+        return rows
+
+    def _export_excel(self):
+        """导出当前列表全部视频数据为 .xlsx（客户复盘用）。"""
+        import time as _time
+
+        rows = self._export_rows()
+        if not rows:
+            self.status.setText("列表里还没有可导出的视频；先解析或采集一批再来导出")
+            return
+        if self._export_worker is not None and self._export_worker.isRunning():
+            self.status.setText("上一次导出还没写完，请稍等一下…")
+            return
+        base_dir = Path(self.dir_edit.text().strip() or ".")
+        default = base_dir / f"视频数据明细_{_time.strftime('%Y%m%d_%H%M')}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出视频数据明细", str(default), "Excel 文件 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+
+        self.export_btn.setEnabled(False)
+        self.export_btn.setText("导出中…")
+        self.status.setText(f"正在导出 {len(rows)} 条视频数据…")
+        w = Worker(_export_task, rows, path)
+        connect_guarded(w.done, lambda p: self._on_exported(p, len(rows)),
+                        on_error=self._slot_failed, label="导出结果")
+        connect_guarded(w.error, lambda m: self.status.setText(f"导出失败：{m}"),
+                        label="导出错误")
+        connect_guarded(w.finished, self._on_export_finished, label="导出收尾")
+        self._export_worker = w
+        w.start()
+
+    def _on_exported(self, path, n):
+        """导出成功：状态栏给出条数与落盘路径（客户要能立刻去打开它）。"""
+        self.status.setText(f"已导出 {n} 条视频数据：{path}")
+
+    def _on_export_finished(self):
+        self.export_btn.setText("导出 Excel 明细")
+        self.export_btn.setEnabled(self.table.rowCount() > 0)
+
     def _load_demo_rows(self):
         demo = [
             ("douyin", "3分钟学会的爆款开头公式", "00:32"),
@@ -1762,11 +2338,22 @@ class VideoDownloadPage(QWidget):
         self.table.setItem(r, 1, QTableWidgetItem(str(plat)))
         self.table.setItem(r, 2, QTableWidgetItem(str(title)))
         self.table.setItem(r, 3, QTableWidgetItem(str(meta)))
+        # 互动数据：主页列表来自 aweme.statistics，单条解析来自页面里的同名字段
+        counts = (getattr(video, "digg_count", 0),
+                  getattr(video, "comment_count", 0),
+                  getattr(video, "share_count", 0))
+        # 三项全 0 时显示「—」：解析通道没带这几个字段，比亮一排 0 诚实
+        no_stats = video is None or not any(counts)
+        for col, val in zip((4, 5, 6), counts):
+            it_num = QTableWidgetItem("—" if no_stats else _fmt_count(val))
+            it_num.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table.setItem(r, col, it_num)
         # 维护与行一一对应的 VideoInfo（演示行为 None）
         while len(self._videos) < r:
             self._videos.append(None)
         self._videos.append(video)
         self._set_row_status(r)
+        self._sync_select_all()
         self._sync_actions()
 
     def _save_dir_for_status(self) -> Path:
@@ -1791,7 +2378,7 @@ class VideoDownloadPage(QWidget):
         it = QTableWidgetItem(txt)
         it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         # 不写死颜色：深浅主题的文字色交给 QSS 统一管（品牌门禁会查色板）
-        self.table.setItem(r, 4, it)
+        self.table.setItem(r, 7, it)
 
     def _refresh_all_status(self):
         """目录变化 / 下载完成后，整表重算状态。"""
@@ -1833,5 +2420,6 @@ class VideoDownloadPage(QWidget):
         # 客户看着数字对不上这一批的 3 条，会以为软件记错了）
         self._stat_ok = 0
         self._stat_fail = 0
+        self._reset_stages()
         self._sync_actions()
         self.status.setText(f"已清空 {n} 条待下载视频")

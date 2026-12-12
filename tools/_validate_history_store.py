@@ -257,25 +257,28 @@ spec = os.path.join(ROOT, "justoneapi_collector.spec")
 chk("history_store" in open(spec, encoding="utf-8").read(),
     "打包清单含 history_store（漏了 → 装完曲线永远空）", "漏了")
 
-# ------------------------------------------- 10. 趋势页取用的字段真实存在（2）
-sec("【10】趋势页取用的字段真实存在")
-page = os.path.join(ROOT, "gui_qt", "pages", "trend_page.py")
+# ------------------------------------------- 10. 仍在的页面取用的历史库接口真实存在
+sec("【10】页面取用的历史库接口真实存在")
+# ★ 2026-11-30：数据趋势页（trend_page.py）已下线，改为检查仍在的「复盘监控」页
+#   —— 它直接 import history_store 并调 snap_author / _today，接口改名就会
+#   静默失效（不报错、只是永远没数据），这条约束不能丢。
+page = os.path.join(ROOT, "gui_qt", "pages", "watch_page.py")
 if os.path.exists(page):
     psrc = open(page, encoding="utf-8").read()
-    # 页面写的是 st = hs.stats() 再 st['posts']，所以先找变量名再找它取过的键。
-    # 这条检查防的是：改了 stats() 的字段名、页面读了个不存在的键 —— 不报错，
-    # 卡片上永远是 0，用户以为"没记上"。
-    var = re.search(r"(\w+)\s*=\s*hs\.stats\(\)", psrc)
-    name = re.escape(var.group(1)) if var else "st"
-    used = set(re.findall(r"\b%s\[['\"]([^'\"]+)['\"]\]" % name, psrc))
-    used |= set(re.findall(r"\b%s\.get\(\s*['\"]([^'\"]+)['\"]" % name, psrc))
-    chk(bool(used) and used <= set(st), "页面读的统计键都在返回值里（读错键＝永远显示 0）",
-        (used, set(st)))
-    calls = set(re.findall(r"\bhs\.(\w+)\(", psrc))
+    calls = set(re.findall(r"\bhistory_store\.(\w+)\(", psrc))
+    calls |= set(re.findall(r"\bhs\.(\w+)\(", psrc))
     missing = [c for c in calls if not hasattr(hs, c)]
     chk(not missing, "页面调用的历史库接口全部存在", missing)
+    var = re.search(r"(\w+)\s*=\s*hs\.stats\(\)", psrc) or \
+        re.search(r"(\w+)\s*=\s*history_store\.stats\(\)", psrc)
+    if var:
+        name = re.escape(var.group(1))
+        used = set(re.findall(r"\b%s\[['\"]([^'\"]+)['\"]\]" % name, psrc))
+        used |= set(re.findall(r"\b%s\.get\(\s*['\"]([^'\"]+)['\"]" % name, psrc))
+        chk(bool(used) and used <= set(st),
+            "页面读的统计键都在返回值里（读错键＝永远显示 0）", (used, set(st)))
 else:                                                   # pragma: no cover
-    chk(False, "趋势页存在", "找不到 trend_page.py")
+    chk(False, "复盘监控页存在", "找不到 watch_page.py")
 
 # ------------------------------------------------------------------ 收尾
 hs._reset_conn()

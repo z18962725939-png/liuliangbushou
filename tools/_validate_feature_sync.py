@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from justoneapi_collector import licensing                      # noqa: E402
+from gui_qt import page_registry as registry                    # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 导航页面 → (功能位, 页面模块文件名)
@@ -29,34 +30,34 @@ from justoneapi_collector import licensing                      # noqa: E402
 # ---------------------------------------------------------------------------
 # >>> PAGE-REGISTRY BEGIN feature_sync >>>
 PAGE_FEATURE: dict[str, tuple[str, str]] = {
-    "选题挖掘": ("analyze", "topic_page"),
-    "关键词抓取": ("keyword", "keyword_page"),
     "文案仿写": ("script", "script_page"),
     "视频下载": ("download", "video_download_page"),
-    "短剧解析": ("drama_parse", "drama_parse_page"),
     "短剧成片": ("drama", "drama_page"),
-    "公众号运营": ("wechat_mp", "wechat_mp_page"),
-    "小红书笔记": ("xhs_notes", "xhs_notes_page"),
-    "竞品体检": ("analyze", "competitor_page"),
     "评论区截流": ("comment", "comment_page"),
-    "复盘监控": ("analyze", "watch_page"),
     "直播监控": ("live", "live_page"),
-    "GEO 监测": ("geo", "geo_page"),
-    "报告": ("report", "report_page"),
     "音视频转文本": ("transcribe", "transcribe_page"),
-    "微信聊天整理": ("wechat_chat", "wechat_chat_page"),
+    "公众号运营": ("wechat_mp", "wechat_mp_page"),
 }
 
 PAGE_FEATURE_EXTRA: dict[str, str] = {
     "export": "各页面的「导出」按钮共用，无独立页面",
     "collect": "历史授权位：对应页面已下线，保留兼容已发授权码",
     "batch": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "live": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "transcribe": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "report": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "geo": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "drama_parse": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "wechat_chat": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "xhs_notes": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "analyze": "历史授权位：对应页面已下线，保留兼容已发授权码",
+    "keyword": "历史授权位：对应页面已下线，保留兼容已发授权码",
 }
 
 NAV_NO_FEATURE: set[str] = {
     "工作台",
     "视频号解析",
-    "数据趋势",
+    "短剧下载",
 }
 # >>> PAGE-REGISTRY END feature_sync <<<
 PASSED: list[str] = []
@@ -90,8 +91,14 @@ missing = [p for p in ui_pages if p not in PAGE_FEATURE]
 check("导航里每个页面都登记了功能位", not missing,
       f"这些页面没登记：{missing}（新页面上线请补进本脚本 PAGE_FEATURE）")
 
-stale = [p for p in PAGE_FEATURE if p not in ui_pages]
-check("登记表里没有已下线的页面", not stale, f"这些页面已不在导航里：{stale}")
+# ★ 2026-11-30：「登记表里没有已下线的页面」的判据从「在不在完整版导航」
+#   改成「在不在页面注册表」。原因：直播监控这类页面完整版已下线、
+#   但免费版仍在卖（group=None、只有 free_group），它照样有页面类和功能位，
+#   登记表里保留它是**对的**；真正该报的是注册表里已经不存在的页。
+_registered = {p.name for p in registry.PAGES}
+stale = [p for p in PAGE_FEATURE if p not in _registered]
+check("登记表里没有已下线的页面", not stale,
+      f"这些页面在页面注册表里已不存在：{stale}（跑 tools/gen_pages.py 同步）")
 
 print()
 print("2) 功能位 ↔ licensing.FEATURES（决定发卡工具能不能勾选）")
@@ -128,7 +135,14 @@ print("4) 独立付费模块必须有真门禁（否则是假开关）")
 deny_keys = [k for k, v in licensing.FEATURE_BACKFILL.items() if v == "deny"]
 check("存在独立付费模块时才有本项检查", True, str(deny_keys))
 pages_dir = ROOT / "gui_qt" / "pages"
+# ★ 2026-11-30 产品收敛：deny 位里「页面已下线」的那些（如 geo）在界面里
+#   本来就不该再有落点 —— 它们只作为历史功能位留在 FEATURES 里兼容老码，
+#   不是假开关。这类位跳过，其余 deny 位仍按「必须有 licensing.check」查。
+_offline = set(registry.HISTORICAL_FEATURES)
 for key in deny_keys:
+    if key in _offline:
+        print(f"  · 跳过「{key}」：对应页面已下线，界面里没有落点（历史授权位）")
+        continue
     hits = []
     for py in pages_dir.glob("*.py"):
         if re.search(rf'licensing\.check\(\s*["\']{key}["\']', py.read_text(encoding="utf-8")):

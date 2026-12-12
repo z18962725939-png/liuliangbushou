@@ -358,10 +358,19 @@ def consume_free(n: int = 1) -> int:
 # ======================================================================
 
 def limit() -> int:
-    """当前生效的每日上限（-1 不限，0 不可用）。来自授权码。"""
+    """当前生效的每日上限（-1 不限，0 不可用）。
+
+    ★ 2026-12-03（客户要求「真不限量，用起来有底气」）：
+      已激活（licensed，含永久 / 按月）不再按授权码里的 q 字段拦截，
+      一律按不限量放行；试用期仍按试用额度，免费版/过期/未激活照旧。
+      授权码里的 q 仍保留（发卡工具与老码兼容），只是不再作为闸门。
+    """
     try:
-        from .licensing import daily_quota
-        return int(daily_quota())
+        from .licensing import status
+        st = status() or {}
+        if str(st.get("state") or "") == "licensed":
+            return UNLIMITED
+        return int(st.get("daily_quota") or 0)
     except Exception:                                  # noqa: BLE001
         return DEFAULT_DAILY_QUOTA
 

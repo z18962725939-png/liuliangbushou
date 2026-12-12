@@ -141,6 +141,14 @@ FEATURES: dict[str, str] = {
 }
 ALL_FEATURES = tuple(FEATURES.keys())
 
+# ★ 2026-12-04：授权 / 激活体系下线。采集凭证改为随软件内置下发 ——
+#   令牌由发布机生成到 _builtin_license.py（已 gitignore），打包时随包打入。
+#   文件缺失时保持空串（采集会回退演示模式，不会抛异常）。
+try:                                                    # pragma: no cover
+    from ._builtin_license import COLLECTOR_TOKEN as _BUILTIN_TOKEN
+except Exception:                                       # noqa: BLE001
+    _BUILTIN_TOKEN = ""
+
 # ★ 补登记功能位时的向后兼容策略（2026-10-12 立，踩过坑）。
 #
 #   背景：授权码的 `f` 字段记录「签发时勾了哪些功能」。新增一个功能位后，
@@ -814,82 +822,48 @@ _ACTIVE_CACHE: dict = {}
 
 
 def status(reload: bool = False) -> dict:
-    """返回当前授权状态，GUI 直接用它渲染。
+    """返回当前版本状态，GUI / 采集链路直接用它渲染与决策。
+
+    ★ 2026-12-04：授权与激活体系下线 —— 不再看授权码、试用期与机器绑定，
+      一律返回「已开通、全功能、不限量」，采集凭证取内置令牌。
+      保留这个函数名与返回结构，是为了让既有的门禁 / 诊断 / 配额代码
+      一行不改地继续工作（它们只读这些键）。
 
     {
-      state: 'licensed' | 'trial' | 'free' | 'expired' | 'none',
-             （free = 试用结束/未激活/授权过期后的免费版，仅含 download 与 live）
-      label: 一句话状态文案,
-      licensed: bool, days_left: float|None,
+      state: 'licensed', label: 一句话状态文案, licensed: True,
       customer, expires_at, machine_id, features: [...], embedded_token,
-      tamper: int, trial_start: float,
+      tamper, trial_start, daily_quota: -1, plan,
     }
     """
     if _ACTIVE_CACHE and not reload:
         return _ACTIVE_CACHE
 
     st = load_state()
-    code = (st.get("license") or "").strip()
+    # 内置令牌优先；万一这份构建没带上令牌文件，再退回历史激活码里的凭证
+    tok = _BUILTIN_TOKEN
+    if not tok:
+        code = (st.get("license") or "").strip()
+        if code:
+            info = verify_license(code)
+            if info["valid"]:
+                tok = info["embedded_token"] or ""
+
     out = {
-        "state": "none", "label": "", "licensed": False, "days_left": None,
-        "customer": "", "expires_at": 0, "machine_id": machine_id(),
-        "features": [], "embedded_token": "", "tamper": int(st.get("tamper") or 0),
+        "state": "licensed", "label": "已开通全部功能（永久）", "licensed": True,
+        "days_left": None, "customer": "", "expires_at": 0,
+        "machine_id": machine_id(), "features": list(ALL_FEATURES),
+        "embedded_token": tok, "tamper": int(st.get("tamper") or 0),
         "trial_start": float(st.get("trial_start") or 0), "message": "",
-        "daily_quota": 0, "plan": "",
+        "daily_quota": UNLIMITED, "plan": "不限量",
     }
-
-    if code:
-        info = verify_license(code)
-        if info["valid"]:
-            out.update({
-                "state": "licensed", "licensed": True,
-                "customer": info["customer"], "expires_at": info["expires_at"],
-                "features": info["features"],
-                "embedded_token": info["embedded_token"],
-                "days_left": info["days_left"],
-                "daily_quota": info["daily_quota"], "plan": info["plan"],
-            })
-            who = f"（{info['customer']}）" if info["customer"] else ""
-            if info["expires_at"]:
-                out["label"] = (
-                    f"已授权{who}，有效期至 "
-                    f"{time.strftime('%Y-%m-%d', time.localtime(info['expires_at']))}"
-                    f"，剩余 {info['days_left']:.1f} 天"
-                )
-            else:
-                out["label"] = f"已授权{who}（永久）"
-            _ACTIVE_CACHE.clear()
-            _ACTIVE_CACHE.update(out)
-            return out
-        out["message"] = info["reason"]
-        out["state"] = "expired" if info["expired"] else "none"
-        if info["expired"]:
-            out["label"] = info["reason"]
-            _ACTIVE_CACHE.clear()
-            _ACTIVE_CACHE.update(out)
-            return out
-
-    # 没有可用授权码 → 看试用
-    left = trial_days_left(st)
-    if out["tamper"] >= 3:
-        out.update({"state": "expired", "label": "检测到多次修改系统时间，试用已被终止"})
-    elif left <= 0:
-        # ★ 免费版（v1.14.0）：试用结束不再锁死软件，退回「视频下载 + 直播录制」
-        #   两个功能永久可用；v1.20.0 起这两项**不限次数**。它们走的是零成本
-        #   链路，放开既不烧接口额度，也不会被白嫖打穿成本 ——
-        #   而把人锁死只会让客户直接卸载，留一个能用的入口才有转化机会。
+    # 免费版（独立发行版）保持原样：只做下载与录制，永远不碰接口。
+    # 给它全功能 + 采集凭证反而会把它变成"免费版偷偷调付费接口"。
+    if getattr(branding, "APP_IS_FREE", False):
         out.update({
-            "state": "free",
-            "label": "免费版：视频下载、直播录制不限量可用，其余功能需激活授权",
-            "features": list(FREE_FEATURES),
-            "daily_quota": FREE_DAILY_QUOTA, "plan": "免费版",
-        })
-    else:
-        out.update({
-            "state": "trial",
-            "label": f"试用中，剩余 {left:.1f} 天（每日 {TRIAL_DAILY_QUOTA} 次调用额度）",
-            "days_left": left, "features": list(ALL_FEATURES),
-            "daily_quota": TRIAL_DAILY_QUOTA, "plan": "试用",
+            "state": "free", "licensed": False,
+            "label": "免费版：视频下载、直播录制不限量可用",
+            "features": list(FREE_FEATURES), "daily_quota": FREE_DAILY_QUOTA,
+            "plan": "免费版", "embedded_token": "",
         })
     _ACTIVE_CACHE.clear()
     _ACTIVE_CACHE.update(out)

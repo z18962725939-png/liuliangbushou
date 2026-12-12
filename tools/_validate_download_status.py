@@ -110,7 +110,7 @@ p.write_bytes(b"")
 check("文件存在但 0 字节 → 未下载（与下载器同源）", video_is_downloaded(v, d) is False)
 
 print("\n== 4. UI 接线 ==")
-check("表格是 5 列", "QTableWidget(0, 5)" in page_src)
+check("表格是 8 列（含互动数据 3 列）", "QTableWidget(0, 8)" in page_src)
 check("表头含状态列", '"状态"' in page_src)
 check("下载后刷新状态", "_refresh_all_status()" in page_src)
 check("换目录后刷新状态", page_src.count("_refresh_all_status()") >= 2)
@@ -163,7 +163,8 @@ try:
     app.processEvents()
     heads = [page.table.horizontalHeaderItem(c).text()
              for c in range(page.table.columnCount())]
-    check("实际表头 5 列含状态", heads == ["选择", "平台", "标题", "时长 / 大小", "状态"],
+    check("实际表头 8 列含状态与互动数据",
+          heads == ["选择", "平台", "标题", "时长 / 大小", "点赞", "评论", "转发", "状态"],
           str(heads))
     vy = VideoInfo(author="甲", desc="有文件", video_id="Y1")
     vn = VideoInfo(author="乙", desc="没文件", video_id="N1")
@@ -172,14 +173,14 @@ try:
     page._add_row("douyin", "有文件", "01:00", video=vy)
     page._add_row("douyin", "没文件", "02:00", video=vn)
     page._add_row("douyin", "演示", "00:10", video=None)
-    check("已下载行显示正确", page.table.item(0, 4).text() == "已下载")
-    check("未下载行显示正确", page.table.item(1, 4).text() == "未下载")
-    check("演示行显示 —", page.table.item(2, 4).text() == "—")
+    check("已下载行显示正确", page.table.item(0, 7).text() == "已下载")
+    check("未下载行显示正确", page.table.item(1, 7).text() == "未下载")
+    check("演示行显示 —", page.table.item(2, 7).text() == "—")
     dd2 = Path(tempfile.mkdtemp())
     page.dir_edit.setText(str(dd2))
     page._apply_save_dir()
     app.processEvents()
-    check("换目录后重算为未下载", page.table.item(0, 4).text() == "未下载")
+    check("换目录后重算为未下载", page.table.item(0, 7).text() == "未下载")
 
     # ---- 实时逐条计数 + 对账 ----
     from unittest import mock
@@ -203,7 +204,7 @@ try:
         page._on_dl_item((rv[i], ok))
     check("逐条+1实时累加 ok", page._stat_ok == 2, str(page._stat_ok))
     check("逐条+1实时累加 fail", page._stat_fail == 1, str(page._stat_fail))
-    check("已落盘行状态实时变已下载", page.table.item(0, 4).text() == "已下载")
+    check("已落盘行状态实时变已下载", page.table.item(0, 7).text() == "已下载")
     results = [(rv[0], Path("x"), ""), (rv[1], Path("x"), ""),
                (rv[2], None, "err"), (rv[3], None, "err")]
     with mock.patch("gui_qt.pages.video_download_page.QMessageBox"):

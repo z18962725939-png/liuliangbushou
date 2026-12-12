@@ -60,8 +60,9 @@ datas = [
     (str(PROJECT_ROOT / "gui_qt" / "styles"), "gui_qt/styles"),
 ]
 
-# 自带 CPU 转写引擎（约 2 MB）：用户打开就能转写，不用先联网下载引擎包。
-# CUDA 引擎体积太大（59 MB / 439 MB），不随包分发，由程序按显卡按需下载。
+# CPU 转写引擎（约 2 MB）不随包分发：首次进入转文本页会从国内镜像自动下载安装，
+# 也可由用户点「导入本地引擎包」手动导入；下面 _BUNDLED_CPU 仅为旧发行版保留。
+# CUDA 引擎体积太大（59 MB / 439 MB），同样不随包分发，只在用户确认后按需下载。
 _BUNDLED_CPU = PROJECT_ROOT / "assets" / "whisper_cpu"
 if _BUNDLED_CPU.exists():
     datas.append((str(_BUNDLED_CPU), "whisper_cpu"))
@@ -178,6 +179,9 @@ hiddenimports = [
     "justoneapi_collector.support",
     "gui_qt.widgets.log_export",
     "gui_qt.diagnostics",
+    # ★ 2026-11-29 v3 页面头：_base.page_title 在函数体内 import，显式登记
+    #   防止静态分析漏扫（漏了就是打包后所有页面标题换成占位文字/报错）。
+    "gui_qt.shell.page",
     # 运营功能子模块（ops_ui 已移除，理由见上方注释）
     "justoneapi_collector.projects",
     "justoneapi_collector.media_vault",
@@ -200,30 +204,19 @@ hiddenimports = [
     "gui_qt.pages",
 # >>> PAGE-REGISTRY BEGIN spec_hidden >>>
     "gui_qt.pages.home_page",
-    "gui_qt.pages.topic_page",
-    "gui_qt.pages.keyword_page",
     "gui_qt.pages.script_page",
     "gui_qt.pages.video_download_page",
     "gui_qt.pages.wechat_channels_page",
-    "gui_qt.pages.drama_parse_page",
-    "justoneapi_collector.drama_api",
-    "justoneapi_collector.drama_public_rank",
+    "gui_qt.pages.drama_download_page",
     "gui_qt.pages.drama_page",
     "justoneapi_collector.drama_bridge",
     "justoneapi_collector.drama_bundle",
-    "gui_qt.pages.wechat_mp_page",
-    "gui_qt.pages.xhs_notes_page",
-    "gui_qt.pages.competitor_page",
+    "justoneapi_collector.drama_script",
     "gui_qt.pages.comment_page",
     "justoneapi_collector.comment_mining",
-    "gui_qt.pages.watch_page",
-    "gui_qt.pages.trend_page",
     "gui_qt.pages.live_page",
-    "gui_qt.pages.geo_page",
-    "gui_qt.pages.report_page",
     "gui_qt.pages.transcribe_page",
-    "gui_qt.pages.wechat_chat_page",
-    "justoneapi_collector.wechat_archive",
+    "gui_qt.pages.wechat_mp_page",
     "gui_qt.pages.settings_page",
 # >>> PAGE-REGISTRY END spec_hidden <<<
 # 引导条组件与「使用教程」对话框（被各页面 main_window 动态引用）
@@ -241,6 +234,27 @@ hiddenimports = [
     "gui_qt.widgets.alert",
     # v1.27.0 屏幕区域录制：区域选择浮层（live_page 顶层 import，但为稳妥显式声明）
     "gui_qt.widgets.region_picker",
+    # ★ 四标签工作区 + 三个非在册恢复页：整条可达性只靠 main_window.py:36 一句顶层
+    #   import，任何改成函数内/动态导入的重构都会静默漏收（_safe_page 会降级成
+    #   占位页且不报错）。显式登记给静态分析加双保险。这些页不在 PAGES 里，
+    #   因此必须放在生成块之外，绝不碰 BEGIN/END 之间任何内容。
+    "gui_qt.workspace",
+    "gui_qt.workspace.tab_shell",
+    "gui_qt.pages.drama_page",
+    "gui_qt.pages.drama_parse_page",
+    "gui_qt.pages.transcribe_page",
+    # ★ 1.31.1 推倒重做：默认内容区换成全自绘效率控制台（main_window.py:39
+    #   `from gui_qt.console.console_shell import ConsoleShell`）。整条可达性
+    #   只靠这一句顶层 import，且 console_backend 里有多处函数体内 import
+    #   （VideoDownloadPage / DramaParsePage / LivePage / TranscribePage /
+    #   first_run_plan / transcribe / live_monitor —— 后两者已在上面登记）。
+    #   按工程规约显式登记，否则打包后启动即 ModuleNotFoundError。console 包
+    #   不在 PAGES 里，因此放在生成块之外，绝不碰 BEGIN/END 之间任何内容。
+    "gui_qt.console",
+    "gui_qt.console.console_shell",
+    "gui_qt.console.console_views",
+    "gui_qt.console.console_backend",
+    "gui_qt.console.console_style",
 ]
 
 a = Analysis(

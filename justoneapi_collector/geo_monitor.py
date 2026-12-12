@@ -102,6 +102,43 @@ ENGINE_SPECS: dict[str, EngineSpec] = {
     ),
 }
 
+# 用户自填的 OpenAI 兼容接口（不自建服务端也能接任何兼容网关）
+CUSTOM_KEY = "custom"
+
+
+def is_local_url(url: str) -> bool:
+    """是不是本机地址（Ollama / vLLM / LM Studio 这类通常不要 Key）。"""
+    host = (re.sub(r"^https?://", "", (url or "").strip(), flags=re.I)
+            .split("/")[0].split(":")[0].strip("[]").lower())
+    return host in ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+
+
+def custom_engine(settings: dict | None = None) -> EngineSpec:
+    """把本机设置里的「接口地址 / 模型名」包成一个引擎。
+
+    为什么不写进 ENGINE_SPECS：地址和模型是客户自己填的，会变。
+    写死一张表就意味着每次换网关都要改代码发版。
+    """
+    s = settings or {}
+    return EngineSpec(
+        key=CUSTOM_KEY,
+        label="自定义（OpenAI 兼容）",
+        kind="api",
+        base_url=str(s.get("custom_base_url") or "").strip(),
+        model=str(s.get("custom_model") or "").strip(),
+        note="填任何 OpenAI 兼容地址（如 https://api.xxx.com/v1 或 "
+             "http://127.0.0.1:11434/v1），费用与限额由你填的接口决定",
+        temperature=0.7,
+        concurrency=2,
+    )
+
+
+def get_engine(key: str, settings: dict | None = None) -> EngineSpec | None:
+    """按 key 取引擎：custom 现取本机设置，其余查内置表。"""
+    if key == CUSTOM_KEY:
+        return custom_engine(settings)
+    return ENGINE_SPECS.get(key)
+
 # 让 AI 稳定作答的 system 提示：不联网、只说知道的、要点名具体品牌
 _SYSTEM_PROMPT = (
     "你是资深行业顾问。用户会问你一个选型/推荐类问题。请直接给出具体品牌或产品名单，"
@@ -442,6 +479,25 @@ def first_position(text: str, variants: list[str]) -> float:
 #  提问：API / CDP
 # ----------------------------------------------------------------------
 
+def insufficient_quota(detail: str) -> bool:
+    """判断接口报错是不是「余额/额度不足」，兼容 JSON 里转义过的中文。"""
+    text = str(detail or "")
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            err = data.get("error")
+            if not isinstance(err, dict):
+                err = {}
+            text = " ".join(str(x) for x in (
+                data.get("code"), data.get("message"),
+                err.get("code"), err.get("message")) if x)
+    except Exception:                                      # noqa: BLE001
+        pass
+    low = text.lower()
+    return ("余额" in text or "quota" in low or "balance" in low
+            or "insufficient" in low)
+
+
 def _post_json(url: str, body: dict, api_key: str, timeout: float = 60.0,
                retries: int = 3) -> tuple[bool, str]:
     """OpenAI 兼容的 /chat/completions 调用。失败返回 (False, 原因)。
@@ -480,6 +536,10 @@ def _post_json(url: str, body: dict, api_key: str, timeout: float = 60.0,
                 return False, "接口 Key 无效或已失效（401）"
             if e.code == 402:
                 return False, "账户余额不足，请充值（402）"
+            if e.code == 403:
+                if insufficient_quota(detail):
+                    return False, "账户余额不足，请充值（403）"
+                return False, f"接口返回 403：{detail or e.reason}"
             if e.code == 429:
                 last = "调用太频繁被限流（429），已自动重试仍未成功"
                 continue                                   # 限流：值得重试
@@ -494,6 +554,25 @@ def _post_json(url: str, body: dict, api_key: str, timeout: float = 60.0,
             last = f"请求异常：{e}"
             continue
     return False, last or "请求失败"
+
+
+def _endpoint_urls(spec: EngineSpec) -> list[str]:
+    """把接口地址拼成可尝试的 /chat/completions 完整地址（按优先级）。
+
+    客户填地址的习惯很不统一：有人填 https://api.xxx.com（根），有人填到 /v1，
+    也有人把整条 /chat/completions 都粘进来。三种都得认，否则「填对了却报
+    404」会被当成软件坏了。
+    """
+    base = (spec.base_url or "").strip().rstrip("/")
+    if not base:
+        return []
+    if base.lower().endswith("/chat/completions"):
+        return [base]
+    urls = [base + "/chat/completions"]
+    # 根地址补 /v1；已经带 /v1 的只留上面那条（再补就成 /v1/v1 了）
+    if not re.search(r"/v\d+$", base, flags=re.I):
+        urls.append(base + "/v1/chat/completions")
+    return urls
 
 
 def chat_completion(spec: EngineSpec, system_prompt: str, user_prompt: str,
@@ -513,11 +592,19 @@ def chat_completion(spec: EngineSpec, system_prompt: str, user_prompt: str,
     """
     if spec.kind != "api":
         return False, (f"{spec.label} 走浏览器自动化通道，当前版本尚未接通"), ""
-    key = (api_keys or {}).get(spec.key, "").strip()
-    if not key:
-        return False, f"未填写 {spec.label} 的接口 Key", ""
+    # 校验顺序按界面上从上到下的填写顺序来：地址 → 模型名 → Key。
+    # 反过来的话，客户没填地址会先被告知「缺 Key」，指错行。
+    urls = _endpoint_urls(spec)
+    if not urls:
+        return False, "未填写接口地址（形如 https://api.xxx.com/v1）", ""
     model = ((models or {}).get(spec.key) or "").strip() or spec.model
-    url = spec.base_url.rstrip("/") + "/chat/completions"
+    if not model.strip():
+        return False, "未填写模型名（接口文档里 model 那一栏的值）", ""
+    key = (api_keys or {}).get(spec.key, "").strip()
+    # 本机服务（Ollama / vLLM）本来就不要 Key，别拿「没填 Key」把人拦在门外
+    if not key and not (spec.key == CUSTOM_KEY and is_local_url(spec.base_url)):
+        return False, f"未填写 {spec.label} 的接口 Key", ""
+    matched = len(urls) > 1
     note = ""
 
     def build(t):
@@ -533,18 +620,35 @@ def chat_completion(spec: EngineSpec, system_prompt: str, user_prompt: str,
             b["temperature"] = t
         return b
 
+    def post(t: float | None, retry: int) -> tuple[bool, str, str]:
+        """按候选地址依次尝试，返回 (ok, text, 命中的地址)。"""
+        text, used = "", urls[0]
+        for u in urls:
+            ok_u, text_u = _post_json(u, build(t), key, timeout=timeout, retries=retry)
+            if ok_u:
+                return True, text_u, u
+            text, used = text_u, u
+            # 只有「路径不对 / 连不上」才值得换地址；401、402 换地址也没用
+            if "404" not in (text or "") and "连不上" not in (text or ""):
+                break
+        return False, text, used
+
     t = temperature if temperature is not None else spec.temperature
-    ok, text = _post_json(url, build(t), key, timeout=timeout, retries=retries)
+    ok, text, url = post(t, retries)
     if not ok and "temperature" in (text or "").lower():
         for fallback in (1.0, None):
             if t == fallback:
                 continue
-            ok2, text2 = _post_json(url, build(fallback), key, timeout=timeout, retries=0)
+            ok2, text2, url2 = post(fallback, 0)
             if ok2:
-                ok, text = True, text2
+                ok, text, url = True, text2, url2
                 note = f"该模型不接受温度 {t}，已自动改用 {fallback}"
                 break
     if not ok:
+        if spec.key == CUSTOM_KEY:
+            hint = ("（接口地址可能填错：已试过 " + "、".join(urls) + "）"
+                    if matched else "")
+            return False, f"你自填的接口返回：{text}{hint}", note
         return False, text, note
     try:
         data = json.loads(text)
@@ -555,6 +659,28 @@ def chat_completion(spec: EngineSpec, system_prompt: str, user_prompt: str,
     if not content:
         return False, "接口返回了空回答", note
     return True, content, note
+
+
+def test_connection(spec: EngineSpec, api_key: str = "", model: str = "",
+                    timeout: float = 20.0) -> tuple[bool, str]:
+    """「测试连接」按钮：发一条极短的消息，确认地址 / 模型 / Key 三者都对。
+
+    为什么要真发一次而不是只校验格式：地址能拼通不代表模型名在售、
+    Key 有权限。等客户点了「开始仿写」跑三版才发现 Key 没充钱，
+    那三版的等待就白费了。
+    """
+    if spec.kind != "api":
+        return False, f"{spec.label} 不是接口型引擎，无法直连测试"
+    keys = {spec.key: (api_key or "").strip()} if (api_key or "").strip() else {}
+    models = {spec.key: (model or "").strip()} if (model or "").strip() else {}
+    ok, text, note = chat_completion(
+        spec, "你是连通性测试助手。", "只回复两个字：可以",
+        api_keys=keys, models=models, temperature=0.0,
+        timeout=timeout, retries=0)
+    if ok:
+        reply = (text or "").strip().replace("\n", " ")[:40]
+        return True, f"连接成功，模型回：{reply}" + (f"（{note}）" if note else "")
+    return False, text
 
 
 def ask_engine(spec: EngineSpec, query: str, api_keys: dict[str, str] | None = None,

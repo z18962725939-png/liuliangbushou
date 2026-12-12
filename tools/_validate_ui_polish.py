@@ -282,10 +282,16 @@ check("kit 的动画统一受 TRAFFIC_NO_ANIM 约束",
       "animations_enabled" in kit_src and "from .motion import" in kit_src)
 
 home_src = read("gui_qt/pages/home_page.py")
-check("工作台状态区改成可展开面板", "DisclosurePanel(" in home_src
-      and "NodeTimeline(" in home_src)
-check("展开时才播放节点动画（不是常驻闪）",
-      "def _play_check" in home_src and "on_expand=" in home_src)
+# ★ 2026-12-01 二次收敛：整张「服务状态」卡也下线了。它讲的是 KPI 行已经讲过
+#   的三件事（授权 / 额度 / 登录），再叠一条额度进度 + 一条「三项都正常」，
+#   同一句话在首页出现三遍 —— 客户说的"满而乱"有一半来自这里。
+#   现在只留一条「需要处理时才出现」的结论提示条。
+check("工作台不再有重复的服务状态卡（授权/登录/额度只讲一遍）",
+      'CardBox("服务状态"' not in home_src and 'CardBox("上手检查"' not in home_src
+      and "NodeTimeline(" not in home_src)
+check("结论提示条还在，且没结论时整条隐藏",
+      "notice_label(" in home_src and "self.hints_lab" in home_src
+      and "self.hints_lab.setVisible(bool(hints))" in home_src)
 
 script_src = read("gui_qt/pages/script_page.py")
 check("文案仿写的目标时长是刻度尺", "RulerSlider(" in script_src)
@@ -297,9 +303,8 @@ settings_src = read("gui_qt/pages/settings_page.py")
 check("设置页有分步选择（选够数量才放行）", "ChoiceFlow(" in settings_src
       and "need=3" in settings_src)
 
-trend_src = read("gui_qt/pages/trend_page.py")
-check("数据趋势用联动数据板（单位换算 + 眼睛）", "MetricBoard(" in trend_src
-      and "unit_toggle=True" in trend_src and "eye=True" in trend_src)
+# ★ 2026-11-30：原「数据趋势页用联动数据板」那条随页面下线（数据趋势页本版
+#   已从产品里移除），对应断言一并删掉，其余页面的交互组件检查照旧。
 
 mw_src = read("gui_qt/main_window.py")
 check("切主题时统一给自绘交互组件重上色",

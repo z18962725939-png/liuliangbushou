@@ -132,55 +132,60 @@ def check_no_legacy() -> None:
 
 # ---------------------------------------------------------------- B 品牌落地
 def check_brand_roles() -> None:
-    section("B. 品牌色必须各就各位（墨=结构、柠檬=能量）")
-    INK, ACID = "#0b0e14", "#c8f751"
-    # ★ v2 界面重构（2026-11-16）：浅色柠檬调深一档，白底上更实。
-    #   官网 / 深色主题仍是 #C8F751，浅色客户端专用 #C4F13E，不许互串。
-    ACID_LIGHT = "#c4f13e"
-    chk(INK in light.lower(), "浅色主题用墨做结构色", "浅色主题缺墨色 #0B0E14")
-    chk(ACID_LIGHT in light.lower(), "浅色主题有专用柠檬 #C4F13E（能量点）",
-        "浅色主题缺浅色柠檬 #C4F13E")
-    chk(ACID in dark.lower(), "深色主题用柠檬做结构色", "深色主题缺柠檬 #C8F751")
+    section("B. 品牌色必须各就各位（橙=能量、深墨=结构）")
+    # ★ 2026-11-30：整套视觉换成「内容中控台」设计稿（app.css）——
+    #   画布 #0A0B0E、能量橙 #FF6A3D、浅色橙 #E8501F。旧的柠檬色
+    #   （#C8F751 / #C4F13E）已全量退役，这里断言的是新令牌。
+    INK, ACID = "#0a0b0e", "#ff6a3d"
+    ACID_LIGHT = "#e8501f"
+    over = read(GUI / "shell" / "overlay.py").lower()
+    sh = read(GUI / "shell" / "shell.py").lower()
+    chk(INK in dark.lower(), "深色主题用 #0A0B0E 做画布",
+        "深色主题缺画布色 #0A0B0E")
+    chk('accent="#ff6a3d"' in sh, "浅色主题有专属能量橙（accent 令牌）",
+        "浅色主题缺能量橙令牌")
+    chk(ACID in dark.lower() and ACID in over, "深色主题用橙 #FF6A3D 做能量色",
+        "深色主题缺能量橙 #FF6A3D")
 
-    # 页面底：深色主题必须直接用官网 hero 的墨色，形成品牌闭环
-    chk(re.search(r"QWidget\s*\{[^}]*background:\s*#0B0E14", dark, re.I) is not None,
-        "深色页面底 = 官网 hero 墨色 #0B0E14",
-        "深色页面底不是 #0B0E14（品牌闭环断了）")
+    # 页面底：深色主题直接用设计稿画布色，形成品牌闭环
+    chk(re.search(r"QWidget\s*\{[^}]*background:\s*#0A0B0E", dark, re.I) is not None,
+        "深色页面底 = 设计稿画布 #0A0B0E",
+        "深色页面底不是 #0A0B0E（品牌闭环断了）")
 
-    # 主按钮：两套主题都必须是柠檬底 + 墨字（各自的柠檬档）
-    for label, text, acid in (("浅色", light, ACID_LIGHT),
-                              ("深色", dark, ACID)):
+    # 主按钮：能量橙底 + 深墨字（两套主题同一支橙，浅色档稍深）
+    for label, text in (("浅色", light), ("深色", dark)):
         m = re.search(r"QPushButton#Primary\s*\{([^}]*)\}", text, re.I)
         body = (m.group(1) if m else "").lower()
-        ok = acid in body and INK in body and "font-weight" in body
-        chk(ok, f"{label}主题主按钮 = 柠檬底墨字",
-            f"{label}主题主按钮不是柠檬底墨字", body.strip()[:60])
+        ok = ACID in body and ("#0a0b0e" in body or "#0b0e14" in body
+                               or "#1c0e07" in body) \
+            and "font-weight" in body
+        chk(ok, f"{label}主题主按钮 = 橙底深字",
+            f"{label}主题主按钮不是橙底深字", body.strip()[:60])
 
-    # 导航选中态：浅色墨底+柠檬竖条，深色柠檬底
-    m = re.search(r"QPushButton#NavItem:checked\s*\{([^}]*)\}", light, re.I)
-    body = (m.group(1) if m else "").lower()
-    chk(INK in body and "border-left" in body,
-        "浅色导航选中 = 墨底 + 左侧柠檬指示条",
-        "浅色导航选中态缺墨底或指示条", body.strip()[:60])
-    m = re.search(r"QPushButton#NavItem:checked\s*\{([^}]*)\}", dark, re.I)
-    body = (m.group(1) if m else "").lower()
-    chk(ACID in body, "深色导航选中 = 柠檬底",
-        "深色导航选中态不是柠檬底", body.strip()[:60])
+    # 导航选中态：设计稿是「橙色淡填充 + 橙描边 + 暖白文字」（覆盖层里）
+    m = re.search(r"QPushButton#NavItem:checked\s*\{\{([\s\S]*?)\n\}\}", over, re.I)
+    body = (m.group(1) if m else "")
+    chk("rgba(255, 106, 61" in body and "active_text" in body,
+        "导航选中 = 橙色淡填充 + 橙描边 + 暖白字",
+        "导航选中态不是设计稿的橙色块", body.strip()[:60])
+    chk("border-radius: 9px" in over and "font-size: 13px" in over,
+        "导航项是 9px 圆角 / 13px 的行式条目",
+        "导航项不是设计稿的行式条目（圆角或字号不对）")
 
     # theme.py 的令牌
     th = read(GUI / "theme.py")
-    chk('BRAND_INK = "#0B0E14"' in th and 'BRAND_ACID = "#C8F751"' in th,
+    chk('BRAND_INK = "#0A0B0E"' in th and 'BRAND_ACID = "#FF6A3D"' in th,
         "主题令牌已集中定义（BRAND_INK / BRAND_ACID）",
         "theme.py 缺品牌常量")
-    chk('BRAND_ACID_LIGHT = "#C4F13E"' in th,
-        "浅色柠檬有独立令牌 BRAND_ACID_LIGHT",
-        "theme.py 缺 BRAND_ACID_LIGHT（v2 浅色色板）")
-    chk(re.search(r'_ACCENT_BY_MODE\s*=\s*\{[^}]*"light":\s*BRAND_INK', th) is not None,
-        "浅色 accent = 墨", "浅色 accent 不是墨")
+    chk('BRAND_ACID_LIGHT = "#E8501F"' in th,
+        "浅色能量橙有独立令牌 BRAND_ACID_LIGHT",
+        "theme.py 缺 BRAND_ACID_LIGHT（浅色色板）")
+    chk(re.search(r'_ACCENT_BY_MODE\s*=\s*\{[^}]*"light":\s*BRAND_ACID_LIGHT', th) is not None,
+        "浅色 accent = 浅色橙", "浅色 accent 不是橙")
     chk(re.search(r'_ACCENT_BY_MODE\s*=\s*\{[^}]*"dark":\s*BRAND_ACID', th) is not None,
-        "深色 accent = 柠檬", "深色 accent 不是柠檬")
+        "深色 accent = 能量橙", "深色 accent 不是橙")
     chk("_NAV_ACTIVE_ICON_BY_MODE" in th,
-        "导航选中图标色按主题分别定义（墨底白图标 / 柠檬底墨图标）",
+        "导航选中图标色按主题分别定义",
         "导航选中图标色仍是单一常量 —— 深色下会看不见")
 
 
@@ -299,9 +304,15 @@ def check_consistency() -> None:
 
     pages = sorted((GUI / "pages").glob("*_page.py"))
     using = [p.name for p in pages if "StatusLine" in read(p)]
-    chk(len(using) >= 14,
-        f"状态行已覆盖 {len(using)} 个页面", "有页面还在用裸 QLabel 当状态行",
-        f"仅 {len(using)} 个")
+    # ★ 2026-11-30：页面集收敛到 12 页。工作台与视频下载历史上用自有状态展示
+    #   （工作台是状态卡、视频下载是进度区），这两个按白名单放行；其余页面
+    #   一律必须走统一样式的 StatusLine，否则状态会退回裸色 QLabel。
+    no_status_ok = {"home_page.py", "video_download_page.py"}
+    cold = [p.name for p in pages
+            if p.name not in using and p.name not in no_status_ok]
+    chk(not cold,
+        f"状态行已覆盖 {len(using)}/{len(pages)} 个页面", "有页面还在用裸 QLabel 当状态行",
+        "、".join(cold))
 
     # 状态行的主题刷新钩子（写死内联样式，切主题不会自动变）
     mw = read(GUI / "main_window.py")
@@ -314,7 +325,12 @@ def check_consistency() -> None:
         "空徽标已隐藏（不会冒出小色块）", "空徽标没隐藏 —— 卡片标题旁会有色块")
 
     # 标题工厂必须走 QSS 语义类
-    chk('setObjectName("H1")' in base and 'setObjectName("H2")' in base,
+    # ★ 2026-11-29：H1 的落点从 _base.page_title 搬到了 shell/page.py 的
+    #   PageHeader（标题 + 一句说明的 hero），H2 仍在 _base（卡片小节标题）——
+    #   所以两个文件都要认，否则重构一次标题工厂这条就变成假红。
+    page_head = read(GUI / "shell" / "page.py")
+    chk('setObjectName("H1")' in (base + page_head)
+        and 'setObjectName("H2")' in base,
         "页面/卡片标题走 QSS 语义类", "标题还在内联写死字号")
 
 
@@ -581,9 +597,21 @@ def check_empty_states() -> None:
     try:
         from PySide6.QtWidgets import QTableWidgetItem
 
-        win.switch_to("关键词抓取")
+        # ★ 2026-12-02：客户下线了「选题挖掘 / 关键词抓取 / 复盘监控」三页，
+        #   这里不能再写死页面名 —— 动态挑一个「同时有表格和空态」的在册页。
+        target = next(
+            (n for n in win._scrolls
+             if win._scrolls[n].widget() is not None
+             and win._scrolls[n].widget().findChildren(QTableView)
+             and win._scrolls[n].widget().findChildren(EmptyHint)),
+            None)
+        chk(target is not None, "存在同时带表格与空态的在册页",
+            "所有在册页都没有「表格 + 空态」组合，空态显隐无从验证")
+        if target is None:
+            raise RuntimeError("没有可测页面")
+        win.switch_to(target)
         app.processEvents()
-        page = win._scrolls["关键词抓取"].widget()
+        page = win._scrolls[target].widget()
         table = page.findChildren(QTableView)[0]
         hint = page.findChildren(EmptyHint)[0]
         table.setRowCount(0)
@@ -606,6 +634,18 @@ def check_empty_states() -> None:
         pass
 
 
+def _default_collapsed() -> list[str]:
+    """当前导航里真正会默认收起的分组。
+
+    ★ 折叠清单是写死的（「分析」/「更多工具」），页面集收敛后可能一个都
+      对不上 —— 门禁要按「清单 ∩ 实际分组」判，否则要么假红、要么放水。
+    """
+    from gui_qt.main_window import _NAV_DEFAULT_COLLAPSED, NAV_GROUPS
+    groups = [g for g, _items in NAV_GROUPS]
+    return [g for g in _NAV_DEFAULT_COLLAPSED
+            if g in groups and g not in ("开始", "设置")]
+
+
 def check_nav_collapse() -> None:
     """H. 侧栏折叠：功能一个不少、跳转能自动展开、状态能记住。"""
     section("H. 侧栏折叠不许把功能藏没")
@@ -619,17 +659,38 @@ def check_nav_collapse() -> None:
 
     from gui_qt.main_window import NAV_GROUPS
 
+    # ★ 2026-12-02：应用默认停在「四标签工作区」，侧栏抽屉是收起的 ——
+    #   本组检查的是侧栏导航的折叠，先切到「全部功能」抽屉视图，
+    #   否则所有导航项都不可见，会误报「入口全被藏起来」。
+    try:
+        win._set_view(workspace=False)
+        for _ in range(10):
+            app.processEvents()
+    except Exception:                                        # noqa: BLE001
+        pass
+
     total = sum(len(items) for _g, items in NAV_GROUPS)
     chk(len(win._nav_buttons) == total,
         f"导航项一个没少（{total} 个）",
         "导航项数量对不上（折叠不该删功能）",
         f"实际 {len(win._nav_buttons)} / 期望 {total}")
 
+    # ★ 2026-11-30 产品收敛：完整版导航只剩 5 组（开始 / 常用 / 素材 / 运营 /
+    #   设置），_NAV_DEFAULT_COLLAPSED 里的「分析」「更多工具」已不存在 ——
+    #   所以「默认只露部分项」这条改成按当前分组算：有默认折叠组就要求收起，
+    #   没有就要求「一个都不许藏」。
+    collapsible = [g for g, items in NAV_GROUPS if g not in ("开始", "设置") and items]
     visible = [n for n, b in win._nav_buttons if b.isVisible()]
-    chk(0 < len(visible) < total,
-        f"默认只露常用项（{len(visible)}/{total}），低频项收起来了",
-        "折叠没生效（还是全部平铺）或过头（全藏了）",
-        f"可见={visible}")
+    if _default_collapsed():
+        chk(0 < len(visible) < total,
+            f"默认只露常用项（{len(visible)}/{total}），低频项收起来了",
+            "折叠没生效（还是全部平铺）或过头（全藏了）",
+            f"可见={visible}")
+    else:
+        chk(len(visible) == total,
+            f"没有默认折叠分组时入口全部可见（{len(visible)}/{total}）",
+            "没配默认折叠却把入口藏起来了（折叠不该删功能）",
+            f"可见={visible}")
 
     # 跳到一个被折叠的页面，侧栏必须自动展开那一组
     hidden_item = next((n for n, b in win._nav_buttons if not b.isVisible()), None)
@@ -647,13 +708,34 @@ def check_nav_collapse() -> None:
             "程序跳转只临时展开、不改用户设定的折叠状态",
             "程序跳转把折叠状态写死了（客户访问过就再也收不回去）",
             f"{before} -> {after}"[:70])
+    elif collapsible:
+        # 本版没有默认折叠组：主动折一组再跳过去，验同一条约束
+        grp = collapsible[0]
+        target = next(n for n, b in win._nav_buttons
+                      if n in dict(NAV_GROUPS)[grp])
+        win._set_group_collapsed(grp, True, persist=False)
+        app.processEvents()
+        chk(not dict(win._nav_buttons)[target].isVisible(),
+            f"主动折叠「{grp}」后其入口确实收起来了（折叠真的生效）",
+            "折叠没生效（还是全部平铺）")
+        before = dict(win.ctx.settings.get("nav_collapsed") or {})
+        win.switch_to(target)
+        app.processEvents()
+        chk(dict(win._nav_buttons)[target].isVisible(),
+            f"Ctrl+K 跳到「{target}」时侧栏自动展开该组",
+            "跳过去后侧栏还收着（客户看不到自己被跳到哪，会以为点错了）")
+        after = dict(win.ctx.settings.get("nav_collapsed") or {})
+        chk(before == after,
+            "程序跳转只临时展开、不改用户设定的折叠状态",
+            "程序跳转把折叠状态写死了（客户访问过就再也收不回去）",
+            f"{before} -> {after}"[:70])
     else:
-        chk(False, "存在可折叠分组", "没有默认折叠的分组，折叠功能等于没做")
+        chk(False, "存在可折叠分组", "没有可折叠的分组，折叠功能等于没做")
 
     # 折叠状态要写回配置 —— 否则每次启动都重置，等于每天推乱一次
     key = "nav_collapsed"
     try:
-        win._set_group_collapsed("分析", True)      # 主动折叠一次，看有没有落配置
+        win._set_group_collapsed(collapsible[-1] if collapsible else "常用", True)
         app.processEvents()
     except Exception:                                        # noqa: BLE001
         pass
@@ -663,12 +745,13 @@ def check_nav_collapse() -> None:
         "折叠状态没持久化（每次启动都被重置）",
         f"settings[{key}]={saved!r}"[:60])
 
-    # 分组标题必须有箭头图标，否则看不出能点
+    # ★ 2026-11-30：设计稿的分组标题是一行纯小字，**不带**展开箭头。
+    #   这里反过来钉住：不要再把箭头加回来（加了就不像设计稿了）。
     heads_with_icon = sum(1 for g, b in win._group_heads.items()
                           if g not in ("开始", "设置") and not b.icon().isNull())
-    chk(heads_with_icon >= 1,
-        f"{heads_with_icon} 个分组标题带展开箭头",
-        "分组标题没有箭头（看着就是一行灰字，没人知道能点）")
+    chk(heads_with_icon == 0,
+        "分组标题保持纯文字（设计稿没有展开箭头）",
+        f"{heads_with_icon} 个分组标题带箭头 —— 设计稿里没有这颗箭头")
     try:
         win.close()
     except Exception:                                        # noqa: BLE001
@@ -701,9 +784,12 @@ def check_command_palette() -> None:
         "有页面别名太少（客户用自己的说法搜不到）", "、".join(thin[:5]))
 
     # 真实说法命中测试：这些词是客户嘴里会说的，不是页面名
-    cases = {"爆款": "选题挖掘", "录直播": "直播监控", "whisper": "音视频转文本",
-             "额度": "工作台", "去水印": "视频下载", "问价": "评论区截流",
-             "周报": "报告", "竞品": "竞品体检", "字幕": "音视频转文本"}
+    # ★ 2026-12-02：选题挖掘 / 关键词抓取 / 复盘监控 已下线，口语用例
+    #   跟着换成现存页面 —— 再拿它们当期望值就变成假红。
+    cases = {"口播稿": "文案仿写", "分镜": "文案仿写", "额度": "工作台",
+             "去水印": "视频下载", "搬运": "视频下载",
+             "视频号": "视频号解析", "问价": "评论区截流",
+             "授权码": "设置"}
     bad = []
     for q, want in cases.items():
         best = max(cmds, key=lambda c: _match_score(q, c[0], c[2]))
@@ -789,19 +875,22 @@ def check_app_font() -> None:
         with warnings.catch_warnings():
             # Qt6 里 QFontDatabase 的构造已标 Deprecation，这里只是读库，不必告警
             warnings.simplefilter("ignore")
-            ok = _theme.install_app_fonts()
+            # ★ 2026-11-30：界面字族回到系统无衬线（设计稿 --sans）。
+            #   这里断言的是「字族常量与解析结果一致，且系统里真的有这个字族」。
             fam = _theme.app_font_family()
-            chk(ok, f"运行时注册成功（当前字族 {fam}）",
-                "运行时没注册上（文件在位也会静默退回雅黑）")
+            chk(fam == _theme.APP_FONT_FAMILY,
+                f"界面字族 = 系统无衬线（{fam}）",
+                f"app_font_family 返回 {fam}，与常量 {_theme.APP_FONT_FAMILY} 不一致")
             fams = set(QFontDatabase().families())
-            chk(fam in fams, f"字体家族「{_theme.APP_FONT_FAMILY}」在 QFontDatabase 里",
-                "字体家族不在库里（Qt 没认这个 ttf，常见于成品还是 woff2）")
-            if fam in fams:
-                weights = QFontDatabase().styles(fam)
-                chk(len(weights) >= 3,
-                    f"三档字重齐全（{ '/'.join(weights) }）",
-                    "字重不全（标题的半粗会掉到相邻字重，层级看着就糊了）",
-                    "/".join(weights))
+            # ★ 注意：offscreen 平台的字体库很小（实测 59 个、没有雅黑），
+            #   不能拿"字族在库里"当断言 —— 换成断言「QSS 里的占位符解析成了
+            #   同一个系统字族」，运行期真正生效的就是这一串。
+            qss = _theme.load_stylesheet("dark").lower()
+            chk(fam.lower() in qss, f"QSS 里解析出系统字族「{fam}」",
+                "QSS 的字体占位符没解析成系统字族（界面会掉到 Qt 默认字体）")
+            chk(_theme._APP_FONT_FILES == (),
+                "不再注册内嵌字体（设计稿用系统无衬线）",
+                "仍在注册内嵌字体 —— 会和设计稿的字形打架")
     except Exception as exc:                                       # noqa: BLE001
         chk(False, "", f"字体运行时自检跑不起来：{exc}")
 

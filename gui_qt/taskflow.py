@@ -41,17 +41,19 @@ import tempfile
 import time
 from pathlib import Path
 
-# 六步流水线。每项 (key, 标题, 跳转页面, 一句话提示)。
+# 五步流水线。每项 (key, 标题, 跳转页面, 一句话提示)。
 # ★ 跳转页面必须都在 main_window.NAV_GROUPS 里，门禁会逐个核对；
 #   「文案仿写」占两步是有意的——「扒文案」和「仿写成稿」是两个不同动作，
 #   但共用同一个页面，下一步按钮会把人带回那里。
+# ★ 2026-12-01：音视频转文本 / 短剧成片两页随「只留短视频运营功能」下线；
+# ★ 2026-12-02：选题挖掘 / 复盘监控 也随之下线 —— 这两步改成运营真实
+#   每天在做的动作（先存对标、最后翻评论区找客户），跳转页必须在导航里。
 STEPS = [
-    ("benchmark", "找对标爆款", "选题挖掘", "挑一条数据真跑起来的"),
+    ("benchmark", "找对标作品", "视频下载", "粘链接先把它存下来"),
     ("extract",   "扒出它的文案", "文案仿写", "粘链接，自动转成口播稿"),
     ("rewrite",   "仿写成你的", "文案仿写", "选体裁时长，出分镜脚本"),
     ("material",  "下载素材", "视频下载", "批量下载无水印视频"),
-    ("transcribe", "转成文字稿", "音视频转文本", "口播转文字，剪辑更好对齐"),
-    ("finish",    "剪出成片", "短剧成片", "把素材合成能发的成品"),
+    ("review",    "翻评论区找客户", "评论区截流", "问价、求链接的人导出成表"),
 ]
 
 STEP_KEYS = tuple(s[0] for s in STEPS)
@@ -64,17 +66,19 @@ STEP_FIELDS = ("key", "done", "artifact", "note")
 
 # 目录角色：ctx.settings 里现成的保存目录键 → 产物该挂到哪一步。
 # ★ 只映射语义明确的三条；直播录制归到「素材」（它是素材来源，不是成片）。
+#   转录输出（文案仿写页把视频转成文字稿的落盘目录）归到「扒文案」——
+#   它产出的就是那一步的成果，不是成片素材。
 #   不映射的目录一律不扫，避免把无关文件挂进作业。
 DIR_ROLE = {
     "dl_save_dir": "material",          # 视频下载 → 下素材
     "lm_save_dir": "material",          # 直播录制 → 下素材
-    "transcribe_out_dir": "transcribe", # 转录输出 → 转文字稿
+    "transcribe_out_dir": "extract",    # 转录输出 → 扒文案
 }
 
 # 每一类步骤认的文件扩展名（小写）。按步骤挂，跨类型不混。
 STEP_EXTS = {
     "material": (".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".m4v"),
-    "transcribe": (".txt", ".srt", ".vtt", ".ass", ".json", ".md"),
+    "extract": (".txt", ".srt", ".vtt", ".ass", ".json", ".md"),
 }
 _ART_SEP = " | "                         # 一个步骤可挂多个产物，
 _MAX_ART = 12                            # 但要限量，别撑爆 240 字符字段
@@ -421,7 +425,7 @@ def render_summary(job: dict | None) -> str:
     if nxt:
         lines += ["", f"下一步：{nxt['title']}（{nxt['page']}）— {nxt['hint']}"]
     else:
-        lines += ["", "六步全完成，可以收工了。"]
+        lines += ["", "全部步骤完成，可以收工了。"]
     return "\n".join(lines)
 
 
@@ -429,9 +433,9 @@ def render_summary(job: dict | None) -> str:
 def self_check() -> list[str]:
     """返回问题列表；空列表=通过。给门禁和启动自检共用。"""
     problems = []
-    if len(STEPS) != 6:
-        problems.append("流水线不是 6 步")
-    if len(set(STEP_KEYS)) != 6:
+    if len(STEPS) != 5:
+        problems.append("流水线不是 5 步")
+    if len(set(STEP_KEYS)) != 5:
         problems.append("步骤 key 有重复")
     for k, t, page, hint in STEPS:
         if not all((k, t, page, hint)):

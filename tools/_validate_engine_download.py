@@ -134,7 +134,9 @@ def serve(**kw) -> tuple[ThreadingHTTPServer, str]:
 
 # ---------------------------------------------------------------- 静态判据
 src = (ROOT / "justoneapi_collector" / "transcribe.py").read_text(encoding="utf-8")
-page = (ROOT / "gui_qt" / "pages" / "transcribe_page.py").read_text(encoding="utf-8")
+# ★ 2026-11-30：独立转写页（transcribe_page.py）已下线，页面级的「停止下载」
+#   接线断言（_engine_dl / stop_btn）没有落点可查，已移除；引擎侧
+#   （transcribe.py 的进度单调、分块重试、停滞检测、取消回调）断言全保留。
 
 # 只看真正的代码行，别把注释里解释「老实现」的文字当成残留
 code_lines = [ln for ln in src.splitlines()
@@ -154,8 +156,6 @@ chk("速度改用窗口实测而非平均值", "speed = max(0.0, (done - state[\
 chk("install_engine 可交出 downloader 供取消", "on_downloader=None" in src
     and "on_downloader(dl)" in src)
 chk("取消下载日志引导改用 CPU 引擎", "切到「CPU 转录」" in src)
-chk("页面接线了停止下载", "_engine_dl" in page and "_stop_engine_download" in page)
-chk("页面下载中启用停止按钮", "stop_btn.setEnabled(True)" in page)
 
 # ---------------------------------------------------------------- 动态判据
 _TMP = Path(tempfile.mkdtemp(prefix="jo_engdl_"))

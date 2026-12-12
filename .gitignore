@@ -123,9 +123,19 @@ tcvenv/
 # 原型截图中间产物（对比图本体 samples/界面对比_*.png 要提交）
 /samples/prototype/_web_shot*.png
 
+# 界面预览截图（本地看效果用，1.5MB 的 PNG 不进库）
+/preview/
+
+# 探针脚本的临时产物（_probe_*.py 会往这里写 xlsx/mp4）
+/_tmp_script_out/
+
+# Edge 扫码用的临时浏览器配置：里面是登录态 Cookie / 令牌，绝不入库
+/tools/.edge_qr_profile/
+
 # ---------------------------------------------------------------
 #  构建时注入的密钥：绝不提交（公开仓一旦提交等于公开）
 # ---------------------------------------------------------------
 justoneapi_collector/_builtin_key.py
+justoneapi_collector/_builtin_license.py
 .trafficcatcher/
 secrets.env

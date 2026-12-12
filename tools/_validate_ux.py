@@ -66,13 +66,21 @@ check("默认页取自导航第一项（_build_ui 里用 first_name 初始化）
       "找不到初始跳转，默认页可能被写死成别的")
 
 freq = groups.get("常用", [])
-for must in ("选题挖掘", "关键词抓取", "文案仿写"):
+# ★ 2026-12-02：「选题挖掘」「关键词抓取」已按客户要求下线，「常用」只剩文案仿写。
+for must in ("文案仿写",):
     check(f"高频功能「{must}」在「常用」分组里", must in freq, str(freq))
 
-for low in ("直播监控", "GEO 监测", "报告"):
-    check(f"低频功能「{low}」已收进「更多工具」（不再占前排）",
-          low in groups.get("更多工具", []) and low not in freq,
-          f"常用={freq} 更多={groups.get('更多工具')}")
+# ★ 2026-11-30 产品收敛：只留短视频运营要用的功能，GEO 监测 / 报告 /
+#   短剧解析 / 数据趋势 / 竞品体检 等页已从完整版导航下线。这里反过来
+#   钉住它们不许爬回完整版导航。
+# ★ 2026-12-02：客户明确说「不需要选题挖掘，也不需要关键词抓取，复盘监控也
+#   不需要」，三页一并钉死；它们的功能位（analyze / keyword）仍留在授权表里。
+# ★ 2026-12-03：客户明确要求恢复「直播监控录制」（最关键），从黑名单移出。
+for low in ("GEO 监测", "报告", "短剧解析", "数据趋势", "竞品体检",
+            "选题挖掘", "关键词抓取", "复盘监控"):
+    check(f"已下线页面「{low}」不在完整版导航里",
+          low not in all_pages,
+          f"又回到导航：{all_pages}")
 
 check("工作台在 _PAGE_CLASS 里有页面类", "工作台" in page_class,
       str(sorted(page_class))[:120])
@@ -86,11 +94,8 @@ print("2) 功能一个都没丢（改导航不能弄丢入口）")
 
 # >>> PAGE-REGISTRY BEGIN ux_expected >>>
 EXPECTED = [
-    "关键词抓取", "视频下载", "直播监控", "选题挖掘",
-    "竞品体检", "评论区截流", "GEO 监测", "复盘监控",
-    "报告", "文案仿写", "音视频转文本", "数据趋势",
-    "设置", "短剧成片", "微信聊天整理", "视频号解析",
-    "公众号运营", "小红书笔记",
+    "视频下载", "视频号解析", "评论区截流", "公众号运营",
+    "设置", "文案仿写",
 ]
 # >>> PAGE-REGISTRY END ux_expected <<<
 missing = [p for p in EXPECTED if p not in all_pages]
@@ -128,12 +133,6 @@ check("_base 提供结果表取链接函数", "def selected_row_links" in base, 
 check("send_to_script 会切页（不是只填数据不动界面）",
       "switch_to" in base, "")
 
-for page, label in (("gui_qt/pages/topic_page.py", "选题挖掘"),
-                    ("gui_qt/pages/keyword_page.py", "关键词抓取")):
-    src = read(page)
-    check(f"{label}页有「写同款文案」按钮", "写同款文案" in src, "")
-    check(f"{label}页接了 send_to_script", "send_to_script(" in src, "")
-
 sp = read("gui_qt/pages/script_page.py")
 check("文案仿写页提供 accept_links 接收外部链接", "def accept_links" in sp, "")
 
@@ -165,11 +164,8 @@ check("仿写页用默认收起方式建折叠区（没传 collapsed=False）",
 for keep in ("genre_box", "dur_ruler", "product", "points"):
     check(f"核心必填项「{keep}」留在主区（没被折进去）", keep in sp, "")
 
-for page, label in (("gui_qt/pages/topic_page.py", "选题挖掘"),
-                    ("gui_qt/pages/keyword_page.py", "关键词抓取")):
-    src = read(page)
-    check(f"{label}页有结果概览（指标卡 + 条形榜）",
-          "StatCard(" in src and "TopBars(" in src, "")
+# ★ 2026-12-02：选题挖掘 / 关键词抓取 下线后，这两条「有指标 + 有条形榜」
+#   的断言随页面一起删除（页面已不在注册表，读文件会直接报错）。
 
 # ---------------------------------------------------------------------------
 print()

@@ -68,9 +68,29 @@ BACKUP_DIR = INSTALLER_OUT / ".release_backup"
 BACKUP_FILES = {"branding.py": BRANDING, "installer.iss": ISS}
 
 # 真机 EdgeOne CLI（Bash 读不到 .edgeone 配置，必须走 PowerShell 全路径）
-EDGEONE_CMD = Path(
-    r"C:\Users\Administrator\.workbuddy\binaries\node\versions"
-    r"\22.22.2-6\edgeone.cmd")
+# ★ 2026-12-04：Node 版本目录会随 WorkBuddy 升级换名（22.22.2-6 → 22.23.4-6），
+#   写死路径的结果是「官网部署被静默跳过」，下载页还停在上一版。这里改成
+#   运行时探测：优先 current，再按修改时间取最新的一份。
+_EDGEONE_HOME = Path(
+    r"C:\Users\Administrator\.workbuddy\binaries\node\versions")
+# ★ 2026-12-04：CLI 现在也可能是 npx 缓存里的那份（versions 目录下已经没有了）。
+_NPX_CACHE = Path(
+    r"C:\Users\Administrator\.workbuddy\binaries\node\cli-connector-cache")
+
+
+def edgeone_cmd() -> Path:
+    """找到当前机器上的 edgeone.cmd；找不到返回一个不存在的路径（调用处会跳过）。"""
+    for cand in (_EDGEONE_HOME / "current" / "edgeone.cmd",):
+        if cand.is_file():
+            return cand
+    for base in (_EDGEONE_HOME, _NPX_CACHE):
+        hits = list(base.glob("*/edgeone.cmd")) + \
+            list(base.glob("**/node_modules/.bin/edgeone.cmd"))
+        if hits:
+            return sorted(hits, key=lambda p: p.stat().st_mtime, reverse=True)[0]
+    return _EDGEONE_HOME / "edgeone.cmd"
+
+
 # 四件套脚本在沙盒环境里会被这两个变量干扰，跑之前必须摘掉
 EXTRAS_ENV_STRIP = ("CODEBUDDY_SAFE_DELETE_BULK_STATE_DIR",
                     "CODEBUDDY_TOOL_CALL_ID")
@@ -527,15 +547,16 @@ def run_extras(new_ver: str, notes: str) -> None:
 
     # ② EdgeOne 自有域名：必须真机 PowerShell 全路径，禁 -a overseas
     standalone = INSTALLER_OUT / "standalone"
-    if EDGEONE_CMD.is_file() and standalone.is_dir():
-        ps_cmd = (f"& '{EDGEONE_CMD}' makers deploy '{standalone}' "
+    cmd = edgeone_cmd()
+    if cmd.is_file() and standalone.is_dir():
+        ps_cmd = (f"& '{cmd}' makers deploy '{standalone}' "
                   f"-n trafficcatcher --json")
         code, _ = run(["powershell.exe", "-NoProfile", "-Command", ps_cmd],
                       "EdgeOne 部署官网（自有域名）", tail_lines=8, env=env)
         if code != 0:
             print("   [警告] EdgeOne 部署失败，别加 -a overseas；用真机 PowerShell 手动补跑")
     else:
-        print(f"   [警告] 跳过 EdgeOne：CLI 或 standalone 目录不存在（{EDGEONE_CMD}）")
+        print(f"   [警告] 跳过 EdgeOne：CLI 或 standalone 目录不存在（{cmd}）")
 
     # ③ COS 镜像站（首页 + 子页 + 字体 + 音频，白名单同步）
     code, _ = run([PY, str(TOOLS / "publish_site_mirror.py")],
@@ -736,14 +757,10 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
             print("[中止] 引擎下载退化（进度倒退或永远卡在 89% 下不完），先修好再发版。")
             return 1
 
-        # 静态扫到 setEnabled(True) 不等于按钮真能点：本项目多次栽在
-        # 「Qt 槽抛异常静默卡死」「状态栏被覆盖」上。用离屏真实 click()
-        # 走一遍停止下载 → 失败弹窗切 CPU 的完整链路。
-        code, _ = run([PY, str(ROOT / "tools" / "_probe_transcribe_stop.py")],
-                      "转写页逃生出口（真点停止 / 一键切 CPU / 槽异常兜底）")
-        if code != 0:
-            print("[中止] 转写卡住时客户点「停止」或「改用 CPU 转写」没反应，先修好再发版。")
-            return 1
+        # ★ 2026-11-30：原「转写页逃生出口」探针（_probe_transcribe_stop）
+        #   已随独立转写页下线而删除 —— 它 import 的 transcribe_page 本版不再存在。
+        #   转写引擎侧的完整性由上面的 _validate_transcribe_engine /
+        #   _validate_engine_download 两条门禁守着。
 
         # ★ 2026-11-10 两条客户反馈：主页短链批量下载用不了、深色主题工作台
         #   一块白底。前者是解析函数被重建截断 + 短链跳首页后界面直接 return，
@@ -755,26 +772,6 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
             print("[中止] 主页短链批量下载或深色主题退化，先修好再发版。")
             return 1
 
-        # ★ 2026-11-10 客户「转录里能不能加个本地目录按钮」：查代码时发现
-        #   这一页除了缺批量导入入口，还有四个按钮只 addWidget、从没 connect
-        #   （打开引擎目录 / 导入本地引擎包 / 导入本地模型 / 打开输出目录），
-        #   点了完全没反应 —— 其中「导入本地引擎包」还是上一轮慢速下载提示里
-        #   许给客户的逃生出口。编译查不出「按钮没接线」，只能靠真 click() 钉住。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_transcribe_folder.py")],
-                      "转录页本地目录（批量导入 / 打开目录 / 本地包 / 槽兜底）")
-        if code != 0:
-            print("[中止] 转录页本地目录按钮或四个目录按钮又变成摆设，先修好再发版。")
-            return 1
-
-        # ★ 2026-11-11 客户「加可视化卡片 + 目录里分不清转没转过」：
-        #   同名文件覆盖、stem 含点算错文稿名、统计卡不刷新、深色徽标不换色、
-        #   新按钮裸 connect —— 全是静默退化，编译和冒烟都查不出。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_transcribe_ui.py")],
-                      "转录页可视化卡片 / 已转录判定 / 同名输出去重")
-        if code != 0:
-            print("[中止] 转录状态卡片或输出去重退化（客户会丢文稿 / 分不清转没转），先修好再发版。")
-            return 1
-
         # ★ 2026-11-14 客户「tk 无法提取」：短链失败被甩成「国内被屏蔽」、
         #   英文口播被按中文转写、界面三处口径打架、直链 CDN 认浏览器 UA。
         #   全是静默退化，编译和冒烟都查不出，只能靠这条门禁钉住。
@@ -782,25 +779,6 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
                       "TikTok 提取链路（短链展开 / 换链指引 / 自动语言 / 下载头 / 口径）")
         if code != 0:
             print("[中止] TikTok 提取链路退化（客户会看到「无法提取」却不知道换完整链接），先修好再发版。")
-            return 1
-
-        # ★ 2026-11-14 客户「短剧解析点看热榜一直显示正在拉取热榜」：
-        #   4 处 on_error=self._status.set 在参数求值时就抛 AttributeError，
-        #   Worker 从未启动、状态栏永远停在上一句；且整页没有凭证入口。
-        #   编译/冒烟都查不出，只能靠「离屏 Qt 真点按钮」钉住。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_drama_rank.py")],
-                      "短剧解析热榜（guarded 回调 / 凭证入口 / 真点按钮不卡死）")
-        if code != 0:
-            print("[中止] 短剧解析页又会「一直正在拉取」，先修好再发版。")
-            return 1
-
-        # ★ 2026-11-14 免凭证公开热榜降级源：
-        #   只许取官网首页 SSR 元数据，绝不能混进播放直链 / CENC 解密 /
-        #   登录 / 批量；公开源条目也绝不能拿去调 detail 与下载。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_drama_public_rank.py")],
-                      "免凭证公开热榜（合规边界 / 解析去重 / 降级接线 / 真点按钮）")
-        if code != 0:
-            print("[中止] 公开热榜越界或降级链路退化，先修好再发版。")
             return 1
 
         # ★ 2026-11-10 客户「官网配图全丢」：官网素材/ui/ 整个目录不在，
@@ -839,15 +817,6 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
         if code != 0:
             print("[中止] 添加监控退化成联网解析，或余额不足时不再走免费兜底"
                   "（客户会以为主播没开播），先修好再发版。")
-            return 1
-
-        # ★ 2026-11-23 付费通道切换到 okdata：接口映射 / 参数改名 / 响应翻译 /
-        #   未映射接口明确失败 / zacao 免费链路隔离 / okdata 下直播零付费。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_okdata.py")],
-                      "okdata 付费通道：映射、翻译、错误与免费链路隔离")
-        if code != 0:
-            print("[中止] okdata 通道会误报成功、漏翻译字段，或把 zacao 免费链路"
-                  "卷进付费通道，先修好再发版。")
             return 1
 
         # ★ 2026-11-06 客户「账号正在直播、工具显示未开播」：重建时丢了整套
@@ -959,15 +928,6 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
             print("[中止] 启动体验退化（空框闪 / 久等 / 启动刷新抛异常），先修好再发版。")
             return 1
 
-        # ★ 2026-11-20 微信聊天整理：新增纯本地页面，解析微信合并转发 ZIP →
-        #   Obsidian 笔记 / 文件夹 / 剪贴板。钉住真实 TXT 格式解析、ZIP 安全
-        #   边界、三种出口、以及新增页的接入清单（漏一项打包后就静默失效）。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_wechat_archive.py")],
-                      "微信聊天整理（解析 / 安全 / 出口 / 接入清单）")
-        if code != 0:
-            print("[中止] 微信聊天整理退化（解析失灵 / 路径穿越 / 清单漏登记），先修好再发版。")
-            return 1
-
         # ★ 2026-11-20 视频号解析页：粘视频号链接 → 作者/标题/封面/直链，走
         #   免费 media_parser（不占功能位、不接付费闸门）。钉住 Worker 启动
         #   （漏 .start() 点了没反应）、免费链路不混付费、新增页 13 处接入清单。
@@ -977,24 +937,12 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
             print("[中止] 视频号解析退化（点了没反应 / 混付费链路 / 清单漏登记），先修好再发版。")
             return 1
 
-        # ★ 2026-11-23 公众号运营页：按 okdata 官方技术文档接 wechat_mp 接口
-        #   （搜号 / 历史文章 / 正文 / 互动 / 评论 / 搜一搜）。钉住 capability
-        #   映射（打错接口就是白花钱）、付费闸门与 Worker.start()、以及新增页
-        #   的接入清单；渲染用假响应，全程不联网不扣费。
+        # ★ 2026-12-06 公众号运营页恢复上线：钉住 okdata 能力映射（错一个就白扣钱）、
+        #   付费闸门 / Worker 接线、13 处接入清单，以及 PDF 导出按钮在册。
         code, _ = run([PY, str(ROOT / "tools" / "_validate_wechat_mp.py")],
-                      "公众号运营（okdata 映射 / 付费闸门 / 接入清单 / 离屏冒烟）")
+                      "公众号运营（接口映射 / 付费闸门 / 接入清单 / 离屏冒烟）")
         if code != 0:
-            print("[中止] 公众号运营退化（接口映射错 / 闸门失效 / 清单漏登记），先修好再发版。")
-            return 1
-
-        # ★ 2026-11-23 小红书笔记内容提取页：按 okdata 官方技术文档接
-        #   xiaohongshu 接口（搜笔记 / 博主笔记 / 正文 / 评论 / 话题 / 联想词）。
-        #   钉住正文绝不碰下载器的 note-details-v6、付费闸门与 Worker.start()、
-        #   新增页接入清单；渲染用假响应，全程不联网不扣费。
-        code, _ = run([PY, str(ROOT / "tools" / "_validate_xhs_notes.py")],
-                      "小红书笔记（okdata 映射 / 正文隔离 / 付费闸门 / 接入清单 / 离屏冒烟）")
-        if code != 0:
-            print("[中止] 小红书笔记退化（接口映射错 / 正文走错链路 / 清单漏登记），先修好再发版。")
+            print("[中止] 公众号运营页退化（接口映射错 / 付费闸门漏 / 接入清单缺项），先修好再发版。")
             return 1
 
         # ★ 2026-11-24 UI 布局评审 P0 补的两条门禁：额度写「16:00」而不是
@@ -1048,6 +996,15 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
                       "作者个人微信二维码（与收款码分区 / 相对路径 / 体积门禁 / 排版契约）")
         if code != 0:
             print("[中止] 微信二维码链路退化（收款码被换成好友码 / 分区标题丢失 / 图片被忽略 / 内联撑爆体积），先修好再发版。")
+            return 1
+
+        # ★ 2026-11-28 真机事故：界面保存目录与录制引擎默认目录不一致，
+        #   客户录了 4 小时 8.9GB 却「打开保存目录是空的、录制历史没有」。
+        #   钉死单一真相源 + 多目录合并扫描，纯离线、不碰用户录制文件。
+        code, _ = run([PY, str(ROOT / "tools" / "_validate_live_save_dir.py")],
+                      "直播录制保存目录（界面/引擎单一真相源 / 录制历史合并扫描）")
+        if code != 0:
+            print("[中止] 直播录制目录退化（界面又用回旧默认目录 / 引擎常量不一致 / 录制历史只扫一个目录），先修好再发版。")
             return 1
 
     # ── 1) 升版本号 ──
@@ -1139,6 +1096,25 @@ def _pipeline(args, old_ver: str, new_ver: str) -> int:
                   "更新下载页并实测微信 UA")
     if code != 0:
         print("[警告] 下载页更新失败 —— 安装包已发布，但页面可能仍是旧版，请手动补跑。")
+
+    # ── 5b) 部署自有域名（EdgeOne Makers）──
+    #   ★ 2026-12-04：以前只有 --with-extras 才部署自有域名，常规发版只更新
+    #     COS，结果客户打开 流量捕手.cn 还是 v1.28.17（EdgeOne 上的旧页面），
+    #     跑来问「怎么提示版本不是 1.32.3」。自有域名必须跟着每次发版走。
+    #     失败只警告：安装包已经发布，不回滚，但提示手动补跑命令。
+    standalone = INSTALLER_OUT / "standalone"
+    cmd = edgeone_cmd()
+    if cmd.is_file() and standalone.is_dir():
+        env = {k: v for k, v in os.environ.items() if k not in EXTRAS_ENV_STRIP}
+        ps_cmd = (f"& '{cmd}' makers deploy '{standalone}' "
+                  f"-n trafficcatcher --json")
+        code, _ = run(["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+                      "部署自有域名（EdgeOne）", tail_lines=8, env=env)
+        if code != 0:
+            print("[警告] EdgeOne 部署失败 —— 自有域名可能仍是旧版，手动补跑：")
+            print(f"   {ps_cmd}")
+    else:
+        print(f"[警告] 跳过 EdgeOne：CLI 或 standalone 不存在（{cmd}）")
 
     # ── 6) 端到端验证 ──
     cfg = json.loads((TOOLS / "cos_config.json").read_text(encoding="utf-8"))

@@ -96,191 +96,127 @@ PAGES: tuple[PageSpec, ...] = (
         guide_no=1, quick_no=0, more_no=0, ux_no=0,
     ),
     PageSpec(
-        name="选题挖掘", cls="TopicPage", module="topic_page",
-        group="常用", feature="analyze",
-        aliases=("xtwj", "选题", "挖掘", "爆款", "低粉高赞", "痛点", "爆粉比",
-                 "找选题", "抄结构"),
-        icon='<path d="M9 18h6"/><path d="M10 21h4"/>'
-             '<path d="M12 3a6 6 0 014 10.5c-.8.7-1.2 1.4-1.2 2.5H9.2'
-             'c0-1.1-.4-1.8-1.2-2.5A6 6 0 0112 3z"/>',
-        quick=("找低粉高赞的爆款，今天发什么看它", ""),
-        icon_note="灯泡",
-        guide_no=2, quick_no=1, more_no=0, ux_no=4,
-    ),
-    PageSpec(
-        name="关键词抓取", cls="KeywordPage", module="keyword_page",
-        group="常用", feature="keyword",
-        aliases=("gjcq", "关键词", "抓取", "搜索", "搜词", "找视频", "竞品词",
-                 "长尾词"),
-        icon='<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/>'
-             '<path d="M7.5 10.5h6"/>',
-        quick=("一个词，把这个赛道数据最好的视频抓全", ""),
-        icon_note="放大镜 + 关键词",
-        guide_no=3, quick_no=2, more_no=0, ux_no=1,
-    ),
-    PageSpec(
         name="文案仿写", cls="ScriptPage", module="script_page",
         group="常用", feature="script",
         aliases=("wafx", "文案", "仿写", "改写", "脚本", "分镜", "提词",
                  "ai写作", "伪原创", "口播稿", "标题"),
         icon='<path d="M14 3l6 6-9.5 9.5H5v-5.5z"/><path d="M13 4l6 6"/>'
              '<path d="M5 20h14"/>',
-        quick=("粘链接就能扒出文案，按体裁仿写成能拍的分镜", "最常用"),
+        quick=("粘链接扒文案，直接出分镜", "最常用"),
         icon_note="纸笔（拆结构后重写一版）",
-        guide_no=4, quick_no=3, more_no=0, ux_no=10,
+        guide_no=4, quick_no=3, more_no=0, ux_no=8,
     ),
     PageSpec(
         name="视频下载", cls="VideoDownloadPage", module="video_download_page",
-        group="素材与短剧", feature="download",
+        group="素材", feature="download",
         aliases=("spxz", "下载", "视频", "去水印", "保存", "素材", "搬运"),
         free_group="下载",
         icon='<rect x="3" y="5" width="13" height="14" rx="2"/>'
              '<path d="M16 9l5-3v12l-5-3z"/>',
-        quick=("批量下载无水印视频，留着做素材", ""),
+        quick=("批量下无水印素材", ""),
         icon_note="显示器 + 播放三角",
         guide_no=5, quick_no=4, more_no=0, ux_no=2,
     ),
     PageSpec(
         name="视频号解析", cls="WechatChannelsPage", module="wechat_channels_page",
-        group="素材与短剧", feature=None,
+        group="素材", feature=None,
         aliases=("sphjx", "视频号", "微信视频号", "weixin", "channels",
                  "sph", "视频号链接", "解析视频号"),
         icon='<path d="M21 11.5a8 8 0 01-8 8 8.7 8.7 0 01-3-.6L4 21l1.3-4.2A8 8 0 1121 11.5z"/>'
              '<path d="M10 8.5l4 3-4 3z"/>',
-        quick=("粘视频号链接，一键出作者和直链", ""),
+        quick=("视频号链接转作者和直链", ""),
         icon_note="对话气泡 + 播放三角（微信生态里的短视频）",
-        guide_no=6, quick_no=5, more_no=0, ux_no=16,
+        guide_no=6, quick_no=5, more_no=0, ux_no=4,
     ),
     PageSpec(
-        name="短剧解析", cls="DramaParsePage", module="drama_parse_page",
-        group="素材与短剧", feature="drama_parse",
-        aliases=("djjx", "拆解", "分镜解析", "镜头解析", "剧本拆解",
-                 "分析短剧", "拉片", "剧本题"),
-        note="短剧解析 → 短剧成片是一对上下游入口",
-        spec_extra=("justoneapi_collector.drama_api",
-                    "justoneapi_collector.drama_public_rank"),
-        guide_no=0, quick_no=0, more_no=0, ux_no=0,
+        name="短剧下载", cls="DramaDownloadPage", module="drama_download_page",
+        group="素材", feature=None,
+        aliases=("djxz", "短剧", "短剧下载", "红果", "红果短剧", "番茄短剧",
+                 "下载短剧", "短剧链接"),
+        icon='<rect x="4" y="3" width="16" height="18" rx="2"/>'
+             '<path d="M8 8h8"/><path d="M8 12h8"/>'
+             '<path d="M10.5 15.5l4 2.5-4 2.5z"/>',
+        icon_note="竖屏手机 + 剧集列表 + 播放三角（短剧下载）",
+        guide_no=8, quick_no=0, more_no=0, ux_no=0,
+        note="短剧链接 → 直链 → 本地 mp4；只做下载，不做热榜 / 凭证 / 二创。",
     ),
+    # ★ 2026-12-07：客户要求「逆向借鉴晨星 AIGC 工作台，把 AI 短剧能力同步
+    #   到我们的工具」。落点选了本页，首期把「剧本 → 分镜」做成不依赖剪辑
+    #   组件的纯文本链路（纠错 / 洗稿 / 产品替换 / 拉片 / 资产卡 / 英文视频
+    #   提示词），同时保留原有「剧集 → 成片」两档。feature=drama 的历史授权位
+    #   一直留在 licensing.FEATURES 里，老授权码照样生效。
     PageSpec(
         name="短剧成片", cls="DramaPage", module="drama_page",
-        group="素材与短剧", feature="drama",
+        group="常用", feature="drama",
         aliases=("djcp", "短剧", "成片", "剪辑", "切片", "混剪", "竖屏",
-                 "自动剪辑", "剧集", "解说", "卡点"),
-        note="排在「视频下载」之后：下载拿素材 → 剪辑出成片",
+                 "自动剪辑", "剧集", "短剧分镜", "剧本分镜"),
+        icon='<rect x="3" y="4" width="18" height="16" rx="2"/>'
+             '<path d="M3 9h18"/><path d="M8 4v5"/><path d="M16 4v5"/>'
+             '<path d="M10 13l5 3-5 3z"/>',
+        icon_note="场记板 + 播放三角（剧本到成片）",
         spec_extra=("justoneapi_collector.drama_bridge",
-                    "justoneapi_collector.drama_bundle"),
-        guide_no=9, quick_no=0, more_no=0, ux_no=14,
-    ),
-    PageSpec(
-        name="公众号运营", cls="WechatMpPage", module="wechat_mp_page",
-        group="平台内容", feature="wechat_mp",
-        aliases=("gzhyy", "公众号", "微信公众", "wechat mp", "mp.weixin",
-                 "原创文章", "历史文章", "阅读数", "搜一搜", "gh_"),
-        icon='<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/>'
-             '<path d="M9 12h7"/><path d="M9 16h5"/><path d="M3 17l3-3 2 2 4-5"/>',
-        quick=("搜公众号、拉历史文章，查阅读点赞和选题", "新"),
-        icon_note="文档 + 阅读数折线（文章与数据一体）",
-        guide_no=7, quick_no=8, more_no=0, ux_no=17,
-    ),
-    PageSpec(
-        name="小红书笔记", cls="XhsNotesPage", module="xhs_notes_page",
-        group="平台内容", feature="xhs_notes",
-        aliases=("xhsbj", "小红书", "rednote", "xiaohongshu", "xhs",
-                 "笔记提取", "笔记正文", "种草笔记", "全文", "联想词"),
-        icon='<rect x="4" y="3" width="16" height="18" rx="2"/>'
-             '<path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>',
-        quick=("搜笔记、读全文正文，导出 Markdown 做选题", "新"),
-        icon_note="便签 + 文字行（内容提取）",
-        guide_no=8, quick_no=9, more_no=0, ux_no=18,
-    ),
-    PageSpec(
-        name="竞品体检", cls="CompetitorPage", module="competitor_page",
-        group="分析", feature="analyze",
-        aliases=("jptj", "竞品", "体检", "对标", "同行", "对比", "看对手"),
-        icon='<path d="M4 20V11"/><path d="M10 20V5"/><path d="M16 20v-7"/>'
-             '<path d="M3 20h18"/>',
-        quick=("看同行最近在发什么、哪条跑起来了", ""),
-        icon_note="柱状图",
-        guide_no=10, quick_no=6, more_no=0, ux_no=5,
+                    "justoneapi_collector.drama_bundle",
+                    "justoneapi_collector.drama_script"),
+        guide_no=9, quick_no=0, more_no=0, ux_no=0,
+        note="剧本 → 分镜（纯文本，不用下组件）与剧集 → 成片（需下载剪辑组件）"
+             "共用这一页；按客户要求的「AI 短剧」落点。",
     ),
     PageSpec(
         name="评论区截流", cls="CommentPage", module="comment_page",
-        group="分析", feature="comment",
+        group="运营", feature="comment",
         aliases=("plqjl", "评论", "截流", "挖客户", "意向", "问价", "私信",
                  "求链接", "评论区", "留资"),
         icon='<path d="M21 12a8 8 0 01-8 8H8l-5 3 1.2-4.2A8 8 0 1121 12z"/>'
              '<circle cx="10" cy="11" r="1.6"/><path d="M7.2 15.4a3.4 3.4 0 005.6 0"/>',
-        quick=("挖同行评论区里正在问怎么买的人", ""),
+        quick=("从评论区找意向客户", ""),
         spec_extra=("justoneapi_collector.comment_mining",),
         icon_note="对话气泡 + 里面的小人（挖意向客户）",
-        guide_no=11, quick_no=7, more_no=0, ux_no=6,
+        guide_no=7, quick_no=6, more_no=0, ux_no=5,
     ),
-    PageSpec(
-        name="复盘监控", cls="WatchPage", module="watch_page",
-        group="分析", feature="analyze",
-        aliases=("fpjk", "复盘", "监控", "涨粉", "掉粉", "粉丝曲线", "跟踪账号"),
-        icon='<path d="M3 16l5-6 4 3 5-8 4 5"/><path d="M3 20h18"/>',
-        icon_note="上升折线",
-        guide_no=12, quick_no=0, more_no=3, ux_no=8,
-    ),
-    PageSpec(
-        name="数据趋势", cls="TrendPage", module="trend_page",
-        group="分析", feature=None,
-        aliases=("sjqs", "趋势", "曲线", "历史", "涨跌", "看过的数据", "记录"),
-        icon='<path d="M4 19V5"/><path d="M4 19h16"/>'
-             '<path d="M7 15.5l3.5-4 3 2.5L20 7"/>'
-             '<circle cx="7" cy="15.5" r="1.4"/><circle cx="20" cy="7" r="1.4"/>',
-        note="数据趋势不进使用教程（本地历史查看页，无独立操作）",
-        icon_note="折线向上 + 数据点（看涨跌）",
-        guide_no=0, quick_no=0, more_no=4, ux_no=12,
-    ),
+    # ★ 直播监控：客户明确说「最关键的直播监控录制」不能没有 ⇒ v1.32.1
+    #   恢复进完整版导航（运营组）。免费版仍在「工具」组，两种版本都能用；
+    #   live 是 FREE_FEATURES，任何授权档都放行。
     PageSpec(
         name="直播监控", cls="LivePage", module="live_page",
-        group="更多工具", feature="live",
+        group="运营", feature="live",
         aliases=("zbjk", "直播", "录屏", "录制", "直播间", "挂机", "录直播"),
         free_group="工具",
         icon='<circle cx="12" cy="12" r="2.5"/><path d="M7 7a7 7 0 000 10"/>'
              '<path d="M17 7a7 7 0 010 10"/><path d="M4 4a11 11 0 000 16"/>'
              '<path d="M20 4a11 11 0 010 16"/>',
         icon_note="电台波纹",
-        guide_no=13, quick_no=0, more_no=1, ux_no=3,
+        guide_no=0, quick_no=0, more_no=0, ux_no=0,
     ),
-    PageSpec(
-        name="GEO 监测", cls="GeoPage", module="geo_page",
-        group="更多工具", feature="geo",
-        aliases=("geo", "geo监测", "ai搜索", "deepseek", "豆包", "kimi",
-                 "ai提及", "可见度", "ai推荐", "品牌监测"),
-        icon='<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/>'
-             '<circle cx="12" cy="12" r="1.4"/><path d="M12 12l6-4"/>',
-        icon_note="雷达屏幕 + 中心信号点（品牌在 AI 里的可见度）",
-        guide_no=14, quick_no=0, more_no=2, ux_no=7,
-    ),
-    PageSpec(
-        name="报告", cls="ReportPage", module="report_page",
-        group="更多工具", feature="report",
-        aliases=("bg", "报告", "周报", "月报", "汇报", "总结", "excel报告"),
-        icon='<path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4"/>'
-             '<path d="M10 12h6"/><path d="M10 16h6"/>',
-        icon_note="文档",
-        guide_no=15, quick_no=0, more_no=5, ux_no=9,
-    ),
+    # ★ 2026-12-05：客户反馈「软件里没有文本转录了」。页面本身一直在
+    #   （transcribe_page.py，本地 whisper.cpp，纯离线），只是 v1.31.0 收敛
+    #   功能时从注册表里摘掉了，于是侧栏没有入口 —— 现在按原样恢复进「常用」。
+    #   transcribe 功能位一直留在 licensing.FEATURES 里，老授权码照样生效。
     PageSpec(
         name="音视频转文本", cls="TranscribePage", module="transcribe_page",
-        group="更多工具", feature="transcribe",
-        aliases=("ypzzwb", "转写", "转录", "字幕", "语音转文字", "whisper",
-                 "识别", "模型", "显卡"),
-        icon='<rect x="3" y="6" width="18" height="11" rx="2"/>'
-             '<path d="M7 10h3"/><path d="M14 10h3"/><path d="M7 13.5h10"/>',
-        icon_note="字幕框",
-        guide_no=16, quick_no=0, more_no=6, ux_no=11,
+        group="常用", feature="transcribe",
+        aliases=("yspzwb", "文本转录", "转录", "转文字", "语音转文字", "字幕",
+                 "口播稿转文字", "whisper"),
+        icon='<path d="M4 10v4"/><path d="M8 6v12"/><path d="M12 3v18"/>'
+             '<path d="M16 7v10"/><path d="M20 10v4"/>',
+        icon_note="声波柱（本地转文字）",
+        guide_no=10, quick_no=0, more_no=0, ux_no=0,
+        note="本地 whisper.cpp 转写：不吃接口额度，首次使用要装引擎+模型。",
     ),
+    # ★ 2026-12-06：客户要「公众号采集」，并要求每篇存 PDF、支持单篇和整号全篇。
+    #   页面其实一直在（wechat_mp_page.py，走客户自己的 okdata Key），只是
+    #   v1.31.0 收敛时从注册表摘掉、工作区里删了文件 —— 现已恢复并补上 PDF 导出。
     PageSpec(
-        name="微信聊天整理", cls="WechatChatPage", module="wechat_chat_page",
-        group="更多工具", feature="wechat_chat",
-        aliases=("wxlc", "微信", "聊天记录", "合并转发", "聊天归档",
-                 "微信流", "wechat", "obsidian", "转笔记", "聊天导出"),
-        spec_extra=("justoneapi_collector.wechat_archive",),
-        guide_no=17, quick_no=0, more_no=0, ux_no=15,
+        name="公众号运营", cls="WechatMpPage", module="wechat_mp_page",
+        group="运营", feature="wechat_mp",
+        aliases=("gzh", "公众号", "公众号运营", "微信文章", "公众号文章",
+                 "采集公众号", "公众号采集", "mp"),
+        icon='<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4"/>'
+             '<path d="M8 11h8"/><path d="M8 15h8"/><path d="M8 19h5"/>',
+        quick=("搜号、拉历史文章、存 PDF", ""),
+        icon_note="纸张 + 折角（文章）",
+        guide_no=11, quick_no=8, more_no=0, ux_no=6,
+        note="按 okdata 官方接口采集：搜号 / 历史文章 / 正文互动评论 / 搜一搜；"
+             "文章支持单篇或整批导出 PDF。",
     ),
     PageSpec(
         name="设置", cls="SettingsPage", module="settings_page",
@@ -293,13 +229,23 @@ PAGES: tuple[PageSpec, ...] = (
              '<path d="M17.5 17.5l2 2"/><path d="M4.5 19.5l2-2"/>'
              '<path d="M17.5 4.5l2 2"/>',
         icon_note="齿轮（中心圆 + 辐条）",
-        guide_no=18, quick_no=0, more_no=7, ux_no=13,
+        guide_no=12, quick_no=0, more_no=0, ux_no=7,
     ),
 )
 
 # ★ 已下线但功能位仍在已签发授权码里的历史页 —— 不给页面、不给入口，
-#   只保留功能位兼容。对应 licensing.FEATURES 的 collect / batch。
-HISTORICAL_FEATURES: tuple[str, ...] = ("collect", "batch")
+#   只保留功能位兼容（licensing.FEATURES 里仍留着这些 key，老授权码解析时
+#   不会因为认不出而失效；feature_sync 门禁也靠这张表解释「为什么没有页面」）。
+#   v1.31.0 起按「短视频运营只留核心功能」下线了短剧 / 直播 / 转录 / 周报 /
+#   GEO / 公众号 / 小红书 / 微信聊天整理等页。
+HISTORICAL_FEATURES: tuple[str, ...] = (
+    "collect", "batch", "live", "transcribe", "report", "geo",
+    "drama_parse", "wechat_chat", "xhs_notes",
+    # ★ v1.32.0：按客户要求下线「选题挖掘」「关键词抓取」「复盘监控」三页
+    #   （短视频运营用不到，界面越少越好）。两个功能位仍留在 licensing.FEATURES
+    #   里 —— 已签发的老授权码解析时不会因为认不出 key 而失效。
+    "analyze", "keyword",
+)
 
 # 不占功能位的入口页（与 feature_sync 的 NAV_NO_FEATURE 一致）。
 # ★ 「设置」虽然也无功能位，但 feature_sync 本来就用 p != "设置" 单独排除，
@@ -330,11 +276,11 @@ UX_EXPECTED: tuple[str, ...] = _ordered("ux_no")
 # 首页五步运营任务流：(序号, 动作名, 说明, 跳转目标页)。
 # 这是跨页编排（同一个「文案仿写」页出现两步），不属于任何单页属性，故单独放。
 FLOW_STEPS: tuple[tuple[str, str, str, str], ...] = (
-    ("01", "找选题", "低粉高赞爆款", "选题挖掘"),
-    ("02", "扒文案", "粘链接出口播稿", "文案仿写"),
-    ("03", "写同款", "选体裁出分镜", "文案仿写"),
-    ("04", "存素材", "原画质进本地", "视频下载"),
-    ("05", "剪成片", "自动分集出片", "短剧成片"),
+    ("01", "扒文案", "粘链接出口播稿", "文案仿写"),
+    ("02", "写同款", "选体裁出分镜", "文案仿写"),
+    ("03", "存素材", "原画质进本地", "视频下载"),
+    ("04", "挖客户", "评论区找意向", "评论区截流"),
+    ("05", "解析直链", "视频号一键下", "视频号解析"),
 )
 
 
@@ -346,5 +292,9 @@ def by_name(name: str) -> PageSpec:
 
 
 def real_pages() -> tuple[PageSpec, ...]:
-    """只返回真正占导航位置的页（排除为流程复用的虚拟条目）。"""
-    return tuple(p for p in PAGES if p.group)
+    """只返回真正占导航位置的页（排除为流程复用的虚拟条目）。
+
+    ★ 免费版独有页（group=None、只有 free_group）也算：它们不进完整版导航，
+    但页面类 / import / 安装包 hiddenimports 必须照样生成，否则免费版点开会崩。
+    """
+    return tuple(p for p in PAGES if p.group or p.free_group)

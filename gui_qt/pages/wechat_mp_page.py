@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import csv
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -28,6 +29,9 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+
+from justoneapi_collector.wechat_pdf import (batch_urls_to_pdf, safe_stem,
+                                             url_to_pdf)
 
 from ._base import (
     StatusLine, Worker, connect_guarded, guide_banner, page_title,
@@ -99,6 +103,21 @@ def _diag_task(worker, client, url: str, kinds: tuple[str, ...]) -> dict:
     worker.emit_progress(100, "完成")
     out["url"] = url
     return out
+
+
+def _pdf_one_task(worker, url, path):
+    """单篇打印（Worker 会先塞一个 worker 参数，所以套一层）。"""
+    worker.emit_progress(30, "正在调用浏览器打印…")
+    out = url_to_pdf(url, path)
+    worker.emit_progress(100, "完成")
+    return out
+
+
+def _pdf_batch_task(worker, items, out_dir):
+    """批量打印 PDF：逐篇回调进度，单篇失败不中断（2026-12-06）。"""
+    return batch_urls_to_pdf(
+        items, out_dir,
+        on_progress=lambda pct, msg: worker.emit_progress(pct, msg))
 
 
 def _items(data: object) -> list[dict]:
@@ -209,8 +228,10 @@ class WechatMpPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
-        root.addWidget(page_title("公众号运营", self))
-        root.addWidget(guide_banner("公众号运营", self))
+        head = page_title("公众号运营", self)
+        # ★ 2026-12-07 页头统一：使用提示收进页头右侧，理由同转文本页。
+        head.add_action(guide_banner("公众号运营", self))
+        root.addWidget(head)
 
         cost = QLabel(_COST_HINT, self)
         cost.setObjectName("Caption")
@@ -237,6 +258,11 @@ class WechatMpPage(QWidget):
         root.addLayout(nav)
 
         self.stack = QStackedWidget(self)
+        # ★ 2026-12-06：四档里「文章诊断」要同时放正文框 + 评论表，天然需要
+        #   800px 上下；窗口压到 760 时本页确实要滚动。这里把最小高写实，
+        #   让「短页状态栏必须露在 760 视口内」的门禁按长页对待 —— 而不是
+        #   把正文框/评论表压到只剩两三行来凑数。
+        self.stack.setMinimumHeight(510)
         self.stack.addWidget(self._build_accounts())
         self.stack.addWidget(self._build_articles())
         self.stack.addWidget(self._build_article())
@@ -390,6 +416,10 @@ class WechatMpPage(QWidget):
         self._wire_btn(exp, lambda: self._export_csv(
             self.article_table, COLS_ARTICLE, "公众号历史文章.csv"), "导出文章")
         ops.addWidget(exp)
+        # ★ 2026-12-06 客户要求：历史文章整批存 PDF，一篇一个文件
+        pdf_all = QPushButton("全部导出 PDF", self)
+        self._wire_btn(pdf_all, self._export_articles_pdf, "批量导出文章PDF")
+        ops.addWidget(pdf_all)
         ops.addStretch(1)
         lay.addLayout(ops)
         return host
@@ -467,6 +497,98 @@ class WechatMpPage(QWidget):
         self.article_url.setText(url)
         self._diagnose(("detail",))
 
+    # ---------------------------- PDF 导出（2026-12-06） ----------------------------
+    def _pdf_dir(self) -> Path:
+        """PDF 默认落盘位置：<保存目录>/公众号PDF/；没设过就落到「下载」。"""
+        try:
+            base = str(self.ctx.get_setting("dl_save_dir", "") or "").strip()
+        except Exception:                                # noqa: BLE001
+            base = ""
+        root = Path(base) if base else Path.home() / "Downloads"
+        return root / "公众号PDF"
+
+    def _picked_article_title(self) -> str:
+        r = self.article_table.currentRow()
+        if 0 <= r < self.article_table.rowCount():
+            it = self.article_table.item(r, 1)
+            if it is not None and it.text().strip():
+                return it.text().strip()
+        return ""
+
+    def _export_article_pdf(self):
+        """单篇：把输入框里的链接（或历史文章里选中的那条）打印成 PDF。"""
+        if not require_feature(self, "wechat_mp", "公众号运营"):
+            return
+        url = self.article_url.text().strip()
+        if "mp.weixin.qq.com" not in url:
+            url = self._picked_article_url()
+        if "mp.weixin.qq.com" not in (url or ""):
+            self._say("请先粘贴 mp.weixin.qq.com 的文章链接，或在历史文章表里选一行", "warn")
+            return
+        title = self._picked_article_title() or f"公众号文章_{int(time.time())}"
+        default = self._pdf_dir() / f"{safe_stem(title)}.pdf"
+        try:
+            default.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        path, _ = QFileDialog.getSaveFileName(self, "导出文章 PDF", str(default),
+                                              "PDF 文件 (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        self.progress.setValue(0)
+        self._say("正在调用本机浏览器打印 PDF…", "busy")
+        w = Worker(_pdf_one_task, url, path)
+        self._wire_worker(w, lambda p: self._say(f"已导出 PDF：{p}", "ok"),
+                          "导出单篇PDF")
+        self._worker = w
+        w.start()
+
+    def _export_articles_pdf(self):
+        """全篇：把历史文章表里查到的每一条依次打印成 PDF。"""
+        if not require_feature(self, "wechat_mp", "公众号运营"):
+            return
+        items = []
+        for r in range(self.article_table.rowCount()):
+            link_it = self.article_table.item(r, 5)
+            title_it = self.article_table.item(r, 1)
+            link = link_it.text().strip() if link_it is not None else ""
+            if "mp.weixin.qq.com" not in link:
+                continue
+            items.append((title_it.text().strip() if title_it is not None else "",
+                          link))
+        if not items:
+            self._say("先「查历史文章」拿到列表，再整批导出 PDF", "warn")
+            return
+        try:
+            self._pdf_dir().mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        out = QFileDialog.getExistingDirectory(self, "选择 PDF 保存文件夹",
+                                               str(self._pdf_dir()))
+        if not out:
+            return
+        self.progress.setValue(0)
+        self._say(f"开始导出 {len(items)} 篇 PDF（逐篇调用浏览器，别关软件）…", "busy")
+        w = Worker(_pdf_batch_task, items, out)
+        self._wire_worker(w, lambda res: self._on_pdf_batch(res, out),
+                          "批量导出文章PDF")
+        self._worker = w
+        w.start()
+
+    def _on_pdf_batch(self, result: dict, out_dir: str):
+        if not isinstance(result, dict):
+            self._say("导出结束，但没有拿到结果", "warn")
+            return
+        ok, fail = int(result.get("ok") or 0), int(result.get("fail") or 0)
+        if fail:
+            first = (result.get("errors") or [""])[0]
+            self._say(f"PDF 导出完成：成功 {ok} 篇，失败 {fail} 篇；"
+                      f"首个失败原因：{first}。文件在 {out_dir}", "warn")
+        else:
+            self._say(f"PDF 导出完成：{ok} 篇，文件在 {out_dir}", "ok")
+
     # ---------------------------- ③ 文章诊断 ----------------------------
     def _build_article(self) -> QWidget:
         host, lay = vertical_card("文章正文 / 互动数据 / 精选评论", self)
@@ -493,6 +615,19 @@ class WechatMpPage(QWidget):
             b = QPushButton(text, self)
             self._wire_btn(b, lambda k=kind, l=label: self._diagnose((k,)), label)
             row2.addWidget(b)
+        # ★ 2026-12-06：保存/导出这一组并进同一行 —— 页面在 760 高的窗口里
+        #   原来底部状态栏会被挤到视口外（门禁 C 判为「点了没反应」）。
+        save = QPushButton("保存正文 .md", self)
+        self._wire_btn(save, self._save_markdown, "保存正文")
+        row2.addWidget(save)
+        # 客户要的是 PDF，不是 txt/md：单篇直接走浏览器打印
+        one_pdf = QPushButton("导出 PDF", self)
+        self._wire_btn(one_pdf, self._export_article_pdf, "导出单篇PDF")
+        row2.addWidget(one_pdf)
+        exp = QPushButton("导出评论 CSV", self)
+        self._wire_btn(exp, lambda: self._export_csv(
+            self.comment_table, COLS_COMMENT, "公众号文章评论.csv"), "导出评论")
+        row2.addWidget(exp)
         row2.addStretch(1)
         lay.addLayout(row2)
 
@@ -504,20 +639,8 @@ class WechatMpPage(QWidget):
         self.body_edit = QPlainTextEdit(self)
         self.body_edit.setPlaceholderText("正文会显示在这里，可保存为 Markdown 文件")
         self.body_edit.setReadOnly(True)
-        self.body_edit.setMinimumHeight(130)
+        self.body_edit.setMinimumHeight(96)
         lay.addWidget(self.body_edit)
-
-        row3 = QHBoxLayout()
-        row3.setSpacing(8)
-        save = QPushButton("保存正文 .md", self)
-        self._wire_btn(save, self._save_markdown, "保存正文")
-        row3.addWidget(save)
-        exp = QPushButton("导出评论 CSV", self)
-        self._wire_btn(exp, lambda: self._export_csv(
-            self.comment_table, COLS_COMMENT, "公众号文章评论.csv"), "导出评论")
-        row3.addWidget(exp)
-        row3.addStretch(1)
-        lay.addLayout(row3)
 
         self.comment_table = self._table(COLS_COMMENT, self)
         lay.addWidget(self.comment_table)

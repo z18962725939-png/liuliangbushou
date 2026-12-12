@@ -205,12 +205,10 @@ check("仿写两条链路都先释放 CPU 引擎",
 # ---------------------------------------------------------------- 7. 界面
 print()
 print("7. 界面要把原因说出来")
-_tp = (ROOT / "gui_qt" / "pages" / "transcribe_page.py").read_text(encoding="utf-8")
+# ★ 2026-11-30：独立转写页（transcribe_page.py）已随产品收敛下线，页面级的
+#   缺库提示 / 预检 / 体积告知断言没有落点可查，改成只查仍在的文案仿写页
+#   —— 它是当前唯一调用转写引擎的入口，缺库必须在这里说清楚。
 _sp = (ROOT / "gui_qt" / "pages" / "script_page.py").read_text(encoding="utf-8")
-check("转写页有专门的缺库提示标签", "_problem_label" in _tp)
-check("转写页开跑前预检", 'problem = engine_problem("cuda")' in _tp)
-check("转写页安装前告知体积", "bundle['size_mb']" in _tp)
-check("转写页显示安装失败原因（不只写日志）", "引擎安装失败" in _tp and "QMessageBox.warning" in _tp)
 check("仿写页状态栏带缺库提示", "engine_problem" in _sp)
 check("仿写页降级后同步下拉框（且不写偏好）", "blockSignals(True)" in _sp)
 

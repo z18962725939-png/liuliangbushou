@@ -33,22 +33,7 @@ from PySide6.QtWidgets import QApplication                            # noqa: E4
 # ⚠️ 同 _probe_pages_height.py：offscreen 下 addApplicationFont 加载 .ttc
 #    会直接段错误（无 traceback，try/except 也挡不住），不要在这里注册字体。
 from gui_qt.pages._base import AppContext                             # noqa: E402
-from gui_qt.pages.batch_page import BatchPage                         # noqa: E402
-from gui_qt.pages.collect_page import CollectPage                     # noqa: E402
-from gui_qt.pages.comment_page import CommentPage                     # noqa: E402
-from gui_qt.pages.competitor_page import CompetitorPage               # noqa: E402
-from gui_qt.pages.geo_page import GeoPage                             # noqa: E402
 from gui_qt.pages.home_page import HomePage                           # noqa: E402
-from gui_qt.pages.keyword_page import KeywordPage                     # noqa: E402
-from gui_qt.pages.live_page import LivePage                           # noqa: E402
-from gui_qt.pages.report_page import ReportPage                       # noqa: E402
-from gui_qt.pages.script_page import ScriptPage                       # noqa: E402
-from gui_qt.pages.settings_page import SettingsPage                   # noqa: E402
-from gui_qt.pages.topic_page import TopicPage                         # noqa: E402
-from gui_qt.pages.transcribe_page import TranscribePage               # noqa: E402
-from gui_qt.pages.trend_page import TrendPage                         # noqa: E402
-from gui_qt.pages.video_download_page import VideoDownloadPage        # noqa: E402
-from gui_qt.pages.watch_page import WatchPage                         # noqa: E402
 from gui_qt.theme import apply_theme                                  # noqa: E402
 from gui_qt.main_window import NAV_GROUPS, _PAGE_CLASS                 # noqa: E402
 

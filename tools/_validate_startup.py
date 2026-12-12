@@ -141,12 +141,10 @@ if mk is not None:
         ".load(" not in mk_src and "QImage" not in mk_src)
 
 print("\n== 4. StatusLine 无 .set 误用 ==")
-drama_src = read("gui_qt/pages/drama_page.py")
+# ★ 2026-11-30：历史上 drama_page 有 17 处 self.status.set()（StatusLine 没有
+#   这个方法）在启动刷新时抛异常；该页本版已下线，改成对全部现存页面扫一遍
+#   —— 判据不变，覆盖面反而更大。
 import re
-bad = re.findall(r"self\.status\.set\(", drama_src)
-chk("drama_page 无 self.status.set(（应为 setText）", not bad, f"残留 {len(bad)} 处")
-chk("drama_page 用 setText", "self.status.setText(" in drama_src)
-# 全工程页面扫一遍同类误用（StatusLine 对象没有 set 方法）
 import glob
 all_bad = []
 for p in glob.glob(os.path.join(ROOT, "gui_qt", "pages", "*.py")):

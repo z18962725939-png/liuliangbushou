@@ -572,9 +572,19 @@ class BrowserLoginSession:
 
         if self.session is None:
             self.session = CDPSession(self.port)
-            if not self.session.wait_ready(timeout=25.0):
-                return False, ("浏览器已启动，但调试端口未就绪（可能有安全软件拦截）。"
-                               "请关闭刚打开的窗口后重试。")
+            # ★ 2026-12-05：25 秒在冷启动（安全软件首次扫描 / Edge 自更新）时不够，
+            #   窗口已经开了却被判"调试端口未就绪"。放宽到 45 秒，超时把自己
+            #   启动的窗口收掉，避免它占着 profile 让下一次点击继续失败。
+            if not self.session.wait_ready(timeout=45.0):
+                self.session = None
+                try:
+                    if self.proc is not None and self.proc.poll() is None:
+                        self.proc.terminate()
+                except Exception:              # noqa: BLE001
+                    pass
+                return False, ("浏览器启动太慢：45 秒内没把调试端口开起来"
+                               "（常见于首次启动被安全软件扫描，或 Edge 正在自动更新）。"
+                               "本次窗口已关闭，请等 10 秒再点一次扫码登录。")
         try:
             self.session.connect()
         except Exception as e:              # noqa: BLE001

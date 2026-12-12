@@ -23,9 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gui_qt.page_registry import (FLOW_STEPS, GUIDE_ORDER, HOME_MORE_ORDER,
-                                  HOME_QUICK_ORDER, NAV_NO_FEATURE,
-                                  UX_EXPECTED, real_pages)  # noqa: E402
+from gui_qt.page_registry import (FLOW_STEPS, GUIDE_ORDER, HISTORICAL_FEATURES,
+                                  HOME_MORE_ORDER, HOME_QUICK_ORDER,
+                                  NAV_NO_FEATURE, UX_EXPECTED, real_pages)
 
 BEGIN = "# >>> PAGE-REGISTRY BEGIN {name} >>>"
 END = "# >>> PAGE-REGISTRY END {name} <<<"
@@ -59,7 +59,7 @@ def render_page_imports() -> str:
 
 
 def render_nav_groups() -> str:
-    order = ["开始", "常用", "素材与短剧", "平台内容", "分析", "更多工具", "设置"]
+    order = ["开始", "常用", "素材", "运营", "设置"]
     lines = ["NAV_GROUPS = ["]
     for group in order:
         members = [p for p in real_pages() if p.group == group]
@@ -140,6 +140,9 @@ def render_quick_actions() -> str:
 
 def render_more_tools() -> str:
     names = list(HOME_MORE_ORDER)
+    # ★ 2026-12-02：一个次要工具都没有时，不能渲染成「[  ,  ]」（语法错误）。
+    if not names:
+        return "MORE_TOOLS = []"
     lines = ["MORE_TOOLS = ["]
     lines.append("    " + ", ".join(py_str(n) for n in names) + ",")
     lines.append("]")
@@ -174,7 +177,7 @@ def render_feature_sync() -> str:
     lines.append("")
     lines.append("PAGE_FEATURE_EXTRA: dict[str, str] = {")
     lines.append('    "export": "各页面的「导出」按钮共用，无独立页面",')
-    for f in ("collect", "batch"):
+    for f in HISTORICAL_FEATURES:
         lines.append(f'    "{f}": "历史授权位：对应页面已下线，保留兼容已发授权码",')
     lines.append("}")
     lines.append("")

@@ -607,13 +607,9 @@ _GATE_MAP = [
     ("batch_page.py", "_execute", "batch", "执行批量采集"),
     ("topic_page.py", "_mine", "analyze", "爆款选题挖掘"),
     ("topic_page.py", "_mine_comments", "analyze", "评论区痛点挖掘"),
-    ("competitor_page.py", "_run", "analyze", "竞品账号体检"),
     ("watch_page.py", "_add", "analyze", "加入复盘监控"),
     ("watch_page.py", "_refresh", "analyze", "刷新监控快照"),
-    ("report_page.py", "_generate", "report", "生成数据报告"),
-    ("transcribe_page.py", "_start", "transcribe", "音视频转文字"),
     ("comment_page.py", "_run", "comment", "评论区截流"),
-    ("geo_page.py", "_run", "geo", "AI 可见度体检"),
     ("keyword_page.py", "_run", "keyword", "关键词视频抓取"),
     ("script_page.py", "_extract_start", "script", "提取原文口播稿"),
     ("script_page.py", "_run", "script", "文案仿写"),
@@ -637,7 +633,7 @@ for _fname, _mname, _feat, _what in _GATE_MAP:
           f"gate={_i_gate} work={_i_work}")
 
 # —— 旧的两种烂做法必须已经绝迹 ——
-for _fname in ("comment_page.py", "geo_page.py", "keyword_page.py", "script_page.py"):
+for _fname in ("comment_page.py", "keyword_page.py", "script_page.py"):
     _s = _read(_fname)
     check(f"{_fname} 不再用「禁用按钮」当门禁", "setEnabled(bool(ok))" not in _s)
     check(f"{_fname} 不再弹旧文案「功能未开通」", "功能未开通" not in _s)
@@ -653,15 +649,14 @@ check("★ 直播录制页完全没有门禁（免费不限量）",
 check("★ 视频下载主链路不挂闸门（只拦博主列表那类附加动作）",
       'require_feature(self, "download"' not in _vd_src)
 check("★ 视频下载页不再有按次数拦人的旧函数", "_prompt_free_quota" not in _vd_src)
-check("设置页有 focus_activation（须知弹窗的一键跳转目标）",
-      "def focus_activation" in _read("settings_page.py"))
+# ★ 2026-12-04：授权与激活板块下线 —— 设置页不再有激活入口 / focus_activation。
+#   付费须知弹窗仍保留，跳转用 hasattr 兜底，不会因为目标缺失而崩。
+check("设置页不再有授权激活入口（授权体系已下线）",
+      "def focus_activation" not in _read("settings_page.py")
+      and "立即激活" not in _read("settings_page.py"))
 
-# —— 数据趋势页故意不设闸门，理由必须写在代码里（防止后来者"修"回去）——
-_trend_src = _read("trend_page.py")
-check("数据趋势页不挂闸门（只读本机账本，零接口成本）",
-      "require_feature" not in _trend_src)
-check("　└ 且代码里写明了为什么不拦（防误改）",
-      "为什么这一页不设付费闸门" in _trend_src)
+# ★ 2026-11-30：原「数据趋势页故意不设闸门」那条已随页面下线（数据趋势 /
+#   报告 / 竞品体检 / 短剧 / 转录等页本版已从产品里移除），不再有对应页面可查。
 
 print()
 print("13) 视频下载页不许被付费额度拦（v1.22.0 客户报障：导入 192 条被「只能完成前 30 条」拦下）")

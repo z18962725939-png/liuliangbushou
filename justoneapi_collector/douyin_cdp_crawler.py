@@ -81,6 +81,17 @@ _KIND_LABEL: dict[str, str] = {
     "post": "作品", "favorite": "喜欢", "collect": "收藏",
 }
 
+# 从整段分享文案里抠出第一个 http(s) 链接（分享口令以中文句号/空格分隔，
+# 链接本身不含中文、空白与中文标点）。
+_URL_RE = re.compile(
+    r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+
+
+def _first_url(text: str) -> str:
+    """返回文本里的第一个链接；没有则空串。"""
+    m = _URL_RE.search(text or "")
+    return m.group(0) if m else ""
+
 
 class CDPCrawlError(Exception):
     """浏览器会话抓取失败（找不到浏览器 / 调试端口未就绪 / 页面异常等）。"""
@@ -201,6 +212,10 @@ class DouyinCDPCrawler:
 
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self.port = free_port()
+        # ★ 2026-12-05：端口先落盘再启动。以前是「端口就绪后才写」——
+        #   一旦冷启动慢过超时，浏览器已经占着 profile 却没有端口记录，
+        #   客户再点一次会连着失败（新进程把命令交给已运行实例后自己退出）。
+        self._write_port()
 
         args = [
             browser_path,
@@ -229,8 +244,18 @@ class DouyinCDPCrawler:
             return False, f"启动浏览器失败：{e}"
 
         sess = CDPSession(self.port, timeout=self.timeout)
-        if not sess.wait_ready(timeout=30.0):
-            return False, "浏览器已启动，但调试端口未就绪（可能被安全软件拦截）"
+        # ★ 2026-12-05：原来只等 30 秒，机器忙 / 安全软件首次扫描 / Edge 自更新时
+        #   窗口其实已经开了，端口晚几十秒才监听，客户看到的就是「调试端口未就绪」。
+        #   现在等 60 秒；超时后再复用一次（同 profile 已有实例时端口不在本进程里），
+        #   仍失败才收掉自己启动的浏览器，保证下一次点击是干净环境。
+        if not sess.wait_ready(timeout=60.0):
+            if self._try_reuse():
+                return True, f"{self.browser_name} 已就绪（复用已打开窗口）"
+            self._kill_launched()
+            return False, (
+                "浏览器启动太慢：60 秒内没把调试端口开起来（常见于首次启动被安全软件"
+                "扫描，或 Edge 正在自动更新）。请把已经弹出的浏览器窗口关掉，等 10 秒"
+                "再点一次「拉取列表」；还不行就把 Edge / Chrome 加进安全软件的信任列表。")
         try:
             sess.connect()
         except Exception as e:                  # noqa: BLE001
@@ -252,41 +277,79 @@ class DouyinCDPCrawler:
     def _port_file(self) -> Path:
         return self.profile_dir / ".cdp_port"
 
+    def _candidate_ports(self) -> list[int]:
+        """可能已经就绪的调试端口，按可信度排序。
+
+        ① profile 目录下的 DevToolsActivePort —— Chrome / Edge 每次启动都会
+           改写它（第一行端口，第二行 WebSocket 路径），**也包括"新进程把命令
+           交给已运行实例、自己立刻退出"这种情况**。以前只认我们自己记的
+           .cdp_port，于是这种交接会让程序永远连不上（客户表现就是怎么点都
+           报"调试端口未就绪"）。
+        ② 我们自己记的 .cdp_port（兼容历史版本写下的记录）。
+        """
+        ports: list[int] = []
+        dtap = self.profile_dir / "DevToolsActivePort"
+        try:
+            if dtap.exists():
+                lines = dtap.read_text(encoding="utf-8", errors="replace").splitlines()
+                if lines:
+                    p = int((lines[0] or "").strip() or "0")
+                    if p:
+                        ports.append(p)
+        except Exception:                       # noqa: BLE001
+            pass
+        try:
+            p2 = int(self._port_file.read_text(encoding="utf-8").strip() or "0")
+            if p2 and p2 not in ports:
+                ports.append(p2)
+        except Exception:                       # noqa: BLE001
+            pass
+        return ports
+
     def _try_reuse(self) -> bool:
-        """尝试复用上一次启动的浏览器实例（调试端口记在 profile 目录里）。"""
-        pf = self._port_file
-        if not pf.exists():
-            return False
-        try:
-            port = int(pf.read_text(encoding="utf-8").strip() or "0")
-        except Exception:                       # noqa: BLE001
-            return False
-        if not port:
-            return False
-        probe = CDPSession(port, timeout=self.timeout)
-        if not probe.wait_ready(timeout=3.0):
-            return False
-        try:
-            probe.connect()
-            ver = probe._http_json("/json/version")
-        except Exception:                       # noqa: BLE001
-            return False
-        self._browser_session = probe
-        self.port = port
-        self.browser_name = str(ver.get("Browser") or self.browser_name or "浏览器")
-        ws = self._wait_page_url(timeout=15.0)
-        if not ws:
-            return False
-        try:
-            self._attach_page(ws)
-        except Exception:                       # noqa: BLE001
-            return False
-        self.reused = True
-        return True
+        """尝试复用已在运行的浏览器实例（端口来自 profile 目录）。"""
+        for port in self._candidate_ports():
+            probe = CDPSession(port, timeout=self.timeout)
+            if not probe.wait_ready(timeout=3.0):
+                continue
+            try:
+                probe.connect()
+                ver = probe._http_json("/json/version")
+            except Exception:                   # noqa: BLE001
+                continue
+            self._browser_session = probe
+            self.port = port
+            self.browser_name = str(ver.get("Browser") or self.browser_name or "浏览器")
+            page_ws = self._wait_page_url(timeout=15.0)
+            if not page_ws:
+                continue
+            try:
+                self._attach_page(page_ws)
+            except Exception:                   # noqa: BLE001
+                continue
+            self.reused = True
+            self._write_port()
+            return True
+        return False
 
     def _write_port(self):
         try:
             self._port_file.write_text(str(self.port), encoding="utf-8")
+        except Exception:                       # noqa: BLE001
+            pass
+
+    def _kill_launched(self):
+        """收掉本次启动却没起来的浏览器。
+
+        不收掉的后果：它一直占着 profile 目录，客户再点一次时新进程会把
+        命令交给它后退出 —— 端口永远连不上，表现就是"怎么点都失败"。
+        """
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
         except Exception:                       # noqa: BLE001
             pass
 
@@ -709,6 +772,18 @@ class DouyinCDPCrawler:
         m = re.search(r"MS4wLj[A-Za-z0-9_\-]+", url or "")
         if m:
             return m.group(0), ""
+        # ★ 2026-12-05：客户粘进「拉取列表」的往往是**整段分享文案**
+        #   （"长按复制此条消息，打开抖音搜索，查看TA的更多作品。https://v.douyin.com/…"）。
+        #   以前直接把整段文本交给 CDP 导航 —— 那不是合法 URL，浏览器停在首页不动，
+        #   客户看到的就是"浏览器起来了但搜不到这个账号"。这里先把链接抠出来。
+        target = _first_url(url)
+        if not target and "douyin.com" in (url or ""):
+            target = "https://" + (url or "").strip()
+        if not target:
+            return "", ("这段内容里没有链接：请粘贴博主主页链接、分享短链，"
+                       "或完整的分享文案（含 https://v.douyin.com/…）")
+        if target != url:
+            url = target
         if not self.navigate(url):
             return "", "页面未能加载（请在弹出的浏览器窗口里确认已登录抖音）"
 
@@ -729,16 +804,18 @@ class DouyinCDPCrawler:
         if m:
             return m.group(0), ""
 
-        # 跳回首页 = 短链失效 / 未登录 / 被风控，给客户能操作的下一步
+        # 跳回首页 / 精选 = 短链失效 / 未登录 / 被风控，给客户能操作的下一步
         try:
             import urllib.parse as _up
             p = _up.urlsplit(href)
+            tail = (p.path or "").strip("/")
             if ("douyin.com" in (p.netloc or "").lower()
-                    and (p.path or "").strip("/") == ""):
+                    and (tail == "" or tail in ("jingxuan", "discover",
+                                                "recommend", "hot"))):
                 return "", (
-                    "这个分享短链跳回了抖音首页（短链可能已失效，或浏览器里没登录抖音）。"
-                    "请在弹出的浏览器里打开该博主主页，复制地址栏里含 MS4w… 的完整链接；"
-                    "或到「设置 → 抖音登录」重新扫码后重试。")
+                    "这个分享短链已经失效（抖音把它跳回了首页/精选页）。"
+                    "请在博主主页重新点「分享 → 复制链接」，"
+                    "或把浏览器地址栏里含 MS4w… 的完整主页链接粘进来。")
         except Exception:                       # noqa: BLE001
             pass
         return "", "未能从该链接识别出博主主页（sec_uid），请粘贴含 MS4w… 的完整主页链接"

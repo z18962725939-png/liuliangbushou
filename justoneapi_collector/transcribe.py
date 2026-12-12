@@ -744,7 +744,8 @@ class Downloader:
             done_mb = self._progress_bytes(total if total else 0) / 1048576
             return False, (f"{last_err}。已下载约 {done_mb:.0f} MB 已保存，"
                            "下次点「一键安装」会从这里接着下，不用从头开始；"
-                           "也可以点「改用 CPU 转写」直接用随软件自带的引擎。")
+                           "也可点「改用 CPU 转写」——CPU 引擎首次会自动从国内镜像下载安装（约 2 MB），"
+                           "或点「导入本地引擎包」手动导入。")
         self._cleanup(tmp)
         self._drop_blocks(tmp)
         return False, last_err or "全部下载源都失败了"
@@ -1046,7 +1047,7 @@ def _progress_wrapper(progress, log, slow_after: float = 25.0):
             state["warned"] = True
             if log:
                 log("下载比较慢，可以不用等：点「停止」，把「设备」切到「CPU 转录」"
-                    "就能直接开始转写（引擎随软件自带、不联网，结果一样只是慢一些）。"
+                    "CPU 引擎首次会自动从国内镜像下载安装（约 2 MB），装好后结果一样只是慢一些。"
                     "想继续用显卡，也可以用迅雷/Motrix 下好包再点「导入本地引擎包」。")
 
         # 每 20 秒报一次速度和预计剩余时间。
@@ -1141,11 +1142,11 @@ def install_engine(kind: str, progress=None, log=None,
         if log:
             if dl.cancelled:
                 log("已停止下载。这个显卡引擎只影响速度，不影响能不能转写："
-                    "把「设备」切到「CPU 转录」即可直接开始，随包自带、不用联网。")
+                    "把「设备」切到「CPU 转录」即可；CPU 引擎首次会自动从国内镜像下载安装，装好后不用再下。")
             else:
                 log(f"下载失败：{err}")
         if dl.cancelled:
-            return False, "已停止下载显卡引擎。可切到「CPU 转录」直接使用，无需等待下载。"
+            return False, "已停止下载显卡引擎。可切到「CPU 转录」；CPU 引擎首次会自动从国内镜像下载安装。"
         return False, f"引擎下载失败：{err}"
 
     if log:
@@ -1230,10 +1231,12 @@ def bundled_cpu_engine() -> Path | None:
 
 
 def bootstrap_engine(kind: str = "cpu") -> bool:
-    """首次运行时把随包自带的 CPU 引擎释放到用户目录 —— 不联网也能转写。
+    """尝试把安装包内的 CPU 引擎释放到用户目录（若该目录存在）。
 
-    只内置 CPU 引擎：它只有约 2 MB，而 CUDA 引擎动辄几十上百 MB，
-    塞进安装包不划算，那个仍然按用户显卡按需下载。
+    ★ 精简版现实：assets/whisper_cpu/ 不随包分发，因此这里通常返回 False；
+    CPU 引擎改由首次进入转文本页时从国内镜像自动下载安装（约 2 MB），
+    也可由用户点「导入本地引擎包」手动导入。本函数保留给带内置目录的旧发行版
+    与降级链路。CUDA 引擎体积太大（59/439 MB），始终按用户显卡按需下载，不走这里。
     """
     if kind != "cpu":
         return False
@@ -1437,17 +1440,18 @@ class Transcriber:
             why = engine_problem("cuda") if engine_exe("cuda") else "显卡(CUDA)引擎还没安装"
             if why:
                 # 客户可能从没打开过「音视频转文本」页，CPU 引擎还没从安装包里
-                # 释放出来。这里按需释放一次（随包自带约 2 MB，不联网），
+                # 释放出来。这里按需尝试释放一次（若发行版带内置目录），
                 # 否则降级会因为没有 CPU 引擎而落空，退回到「引擎没装」。
+                # 精简版无内置目录时返回 False；CPU 引擎需首次从国内镜像安装。
                 bootstrap_engine("cpu")
                 cpu_exe = engine_exe("cpu")
                 cpu_ok = cpu_exe is not None and not engine_problem("cpu")
                 if not cpu_ok:
                     if engine_exe("cpu") is None:
                         return TranscribeResult(
-                            False, src, msg="转写引擎还没安装，请先点「一键安装」")
+                            False, src, msg="转写引擎还没安装，请先点「检测显卡并一键安装」")
                     return TranscribeResult(
-                        False, src, msg="CPU 引擎也不完整，请先点「一键安装」重新安装")
+                        False, src, msg="CPU 引擎也不完整，请先点「检测显卡并一键安装」重新安装")
                 degraded = why
                 if log:
                     log(why)
@@ -1457,11 +1461,11 @@ class Transcriber:
                 exe = engine_exe("cuda")
         else:
             if not engine_exe("cpu"):
-                bootstrap_engine("cpu")          # 同上：按需释放随包自带的 CPU 引擎
+                bootstrap_engine("cpu")          # 同上：若发行版带内置目录则释放，精简版通常返回 False
             exe = engine_exe(device)
             if not exe:
                 return TranscribeResult(
-                    False, src, msg="CPU 引擎还没安装，请先点「一键安装」")
+                    False, src, msg="CPU 引擎还没安装，请先点「检测显卡并一键安装」")
 
         mpath = model_path(task.model)
         if not mpath.exists():
@@ -1494,12 +1498,17 @@ class Transcriber:
         if task.translate:
             cmd.append("-tr")
         if device == "cpu":
-            n = task.threads or max(1, (os.cpu_count() or 4))
+            # ★ 2026-12-06：以前默认吃满全部核心，低配机上转录一开始整机就像死机。
+            #   现在最多用 8 线程、且给系统和界面留一个核心；进程本身还会被压到
+            #   「低于正常」优先级（见下面的 Popen），客户能一边转一边干别的。
+            n = task.threads or max(1, min(8, (os.cpu_count() or 4) - 1))
             cmd += ["-t", str(n)]
 
         if log:
             if device == "cuda":
                 log("开始转写…（显卡模式首次运行要初始化 CUDA，约需十几秒）")
+                log("如果画面黑了但主机还在转：强制重启后把设备切回 CPU —— "
+                    "本机会记住这次提醒，不会再默认用显卡。")
             else:
                 log("开始转写…（CPU 模式）")
 
@@ -1507,7 +1516,9 @@ class Transcriber:
             self._proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                # 低于正常优先级：转录是长任务，不能把客户正在用的桌面挤死
+                creationflags=((subprocess.CREATE_NO_WINDOW | 0x00004000)
+                               if os.name == "nt" else 0),
             )
         except Exception as e:                             # noqa: BLE001
             return TranscribeResult(False, src, msg=f"启动 whisper-cli 失败：{e}")

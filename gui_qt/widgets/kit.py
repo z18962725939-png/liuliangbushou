@@ -212,10 +212,16 @@ class _Chip(QWidget):
 
     clicked = Signal()
 
-    def __init__(self, text: str, mode: str = "light", parent=None):
+    def __init__(self, text: str, mode: str = "light", parent=None,
+                 variant: str = "pill"):
         super().__init__(parent)
         self._text = text
         self._mode = mode
+        # "pill" = 胶囊标签（多选/筛选）；"tab" = 下划线页签（设置页五个档位）。
+        # ★ 2026-11-30：概念稿里没有实心胶囊页签 —— 一页顶上一排墨块，
+        #   像五个按钮压在标题下面。页签改成「文字 + 2px 底线」之后，
+        #   注意力才会落到标题和内容上。
+        self._variant = variant
         self._checked = False
         self._hover = SmoothValue(self, 140, on_change=lambda _v: self.update())
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -238,6 +244,9 @@ class _Chip(QWidget):
     def sizeHint(self):                                      # noqa: N802
         f = ui_font(12, QFont.Weight.Medium)
         w = QFontMetrics(f).horizontalAdvance(self._text)
+        if self._variant == "tab":
+            # 页签：只有文字和左右 10px 留白，底线跟着文字走
+            return QSize(int(w) + 22, 34)
         # 选中时左边多一颗 6px 的圆点 + 8px 间隙，宽度会变 —— 变化很小，
         # 所以不用预留，让它自然撑开反而有"长出来"的手感
         return QSize(int(w) + (34 if self._checked else 26), 32)
@@ -265,6 +274,30 @@ class _Chip(QWidget):
         q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         h = r.height()
+
+        if self._variant == "tab":
+            # 下划线页签：未选中只是灰字，选中是深字 + 2px 柠檬底线；
+            # hover 给一层极淡的面，暗示可点（不画胶囊）。
+            if self._hover.value > 0.01 and not self._checked:
+                bg = QColor(p["card_hover"])
+                bg.setAlphaF(0.85 * self._hover.value)
+                q.setPen(Qt.PenStyle.NoPen)
+                q.setBrush(bg)
+                q.drawRoundedRect(r.adjusted(2, 4, -2, -4), 7, 7)
+            fg = QColor(p["value"] if self._checked else p["sub"])
+            f = ui_font(12, QFont.Weight.DemiBold if self._checked
+                        else QFont.Weight.Normal)
+            q.setFont(f)
+            q.setPen(QPen(fg))
+            q.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self._text)
+            if self._checked:
+                bar = QRectF(r.left() + 8, r.bottom() - 1.5, r.width() - 16, 2)
+                q.setPen(Qt.PenStyle.NoPen)
+                q.setBrush(QColor(p["acid"]))
+                q.drawRoundedRect(bar, 1, 1)
+            q.end()
+            return
+
         if self._checked:
             bg = QColor(p["accent"])
             fg = QColor(p["card"] if self._mode == "light" else "#0B0E14")
@@ -586,6 +619,10 @@ class NodeTimeline(QWidget):
 
     def set_nodes(self, nodes):
         self._nodes = list(nodes or [])
+        # ★ 2026-11-30：节点轴现在常驻在工作台的「上手检查」卡里（不再藏在
+        #   折叠面板后面），所以默认必须画成「已点亮」的样子 —— 停在 t=0
+        #   会全部画成空心槽，客户以为三项都没做。需要动画时再调 play()。
+        self._t = 1.0
         self.update()
 
     def play(self):
@@ -1186,9 +1223,9 @@ class Segmented(QWidget):
         self._chips: list[_Chip] = []
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
+        row.setSpacing(2)
         for text, key in self._opts:
-            c = _Chip(text, mode, self)
+            c = _Chip(text, mode, self, variant="tab")
             c.setChecked(key == self._cur)
             c.clicked.connect(lambda k=key: self.set_value(k))
             row.addWidget(c)

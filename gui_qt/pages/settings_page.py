@@ -1,7 +1,10 @@
 """设置页（PySide6）。
 
-包含：API 配置、抖音/小红书/快手/TikTok 扫码登录、授权与激活、软件更新、反馈与日志。
-业务逻辑复用 justoneapi_collector 的 licensing / updater / support / browser_login 模块。
+包含：内容偏好、抖音/小红书/快手/TikTok 扫码登录、保存设置、软件更新、本机解析引擎。
+
+★ 2026-12-04：授权与激活 / 采集服务 / 反馈与日志 / 匿名故障摘要 四个板块已下线。
+  采集凭证随软件下发，客户不需要再看机器码、也不需要粘贴授权码。
+业务逻辑复用 justoneapi_collector 的 updater / browser_login 模块。
 """
 import os
 import sys
@@ -9,19 +12,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame,
-                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QScrollArea, QTextEdit, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QVBoxLayout, QWidget)
 
-from ._base import (StatusLine, Worker, append_log, card, connection_diagnosis,
-                    connect_guarded, form_row, guide_banner, log_panel,
-                    page_title, row_widget, vertical_card)
+from ._base import (StatusLine, TwoColumn, Worker, connect_guarded, form_row,
+                    guide_banner, page_title, vertical_card)
 
 import justoneapi_collector.branding as branding
-import justoneapi_collector.licensing as licensing
 import justoneapi_collector.updater as updater
-import justoneapi_collector.support as support
 import justoneapi_collector.browser_login as bl
 
 # 扫码登录线程与 Cookie 键名规则已抽到 gui_qt/login_gate.py —— 启动时的
@@ -29,10 +27,6 @@ import justoneapi_collector.browser_login as bl
 from gui_qt.login_gate import BrowserLoginWorker as _LoginWorker  # noqa: E402
 from gui_qt.login_gate import cookie_key                          # noqa: E402
 from gui_qt.widgets.kit import ChoiceFlow, Segmented                   # noqa: E402
-# P0 匿名故障摘要：diagnostics 是纯逻辑模块（不依赖 Qt），LogDialog 是自绘
-# 中文弹窗（双主题已处理）。两者都放顶部 import，PyInstaller 静态可见。
-from gui_qt import diagnostics                                         # noqa: E402
-from gui_qt.widgets.log_export import LogDialog                        # noqa: E402
 
 
 class SettingsPage(QWidget):
@@ -40,19 +34,21 @@ class SettingsPage(QWidget):
         super().__init__()
         self.ctx = ctx
         self._login_threads = {}
-        self._app_data_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "流量捕手"
+        self._app_data_dir = branding.app_data_dir()
         self._build_ui()
-        self._refresh_license()
         # 启动时把上次已保存的登录态回显出来（旧版只在登录成功那一刻显示，
         # 重启后就变回「未登录」，客户以为登录白做了）
         self._restore_saved_logins()
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("设置"))
-        root.addWidget(guide_banner("设置", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("设置")
+        self._head.add_action(guide_banner("设置", self))
+        root.addWidget(self._head)
 
         # ★ 2026-10-27 改版：六张卡一次全铺开 = 2200+ px，客户要改一个"保存
         #   目录"得先滚过偏好问卷、接口参数、扫码登录、机器码、反馈表单。
@@ -60,19 +56,21 @@ class SettingsPage(QWidget):
         #   二级结构），选谁显示谁。
         #   ★ 免费版的档位另给一套：它没有"接口与性能 / 授权"这两回事，
         #     摆出来只会让客户以为"得先配点什么才能用"（这是真投诉）。
+        #   ★ 2026-12-04：「授权与激活」档随授权体系一起下线。
         self._group_opts = (
             [("保存位置", "save"), ("平台登录", "login"),
-             ("关于这个免费版", "about"), ("更新与反馈", "system")]
+             ("关于这个免费版", "about"), ("更新与解析", "system")]
             if branding.APP_IS_FREE else
-            [("内容偏好", "pref"), ("平台登录", "login"),
-             ("授权与激活", "license"), ("接口与性能", "api"),
-             ("更新与反馈", "system")])
+            [("平台登录", "login"),
+             ("保存设置", "api"), ("更新与解析", "system")])
         self.group_seg = Segmented(self._group_opts, "light", self)
         self.group_seg.changed.connect(self._sync_group)
         grow = QHBoxLayout()
         grow.setContentsMargins(0, 0, 0, 0)
         grow.addWidget(self.group_seg)
         grow.addStretch()
+        # 设计稿没有档位切换条：设置页就是一条分组卡片流。
+        self.group_seg.setVisible(False)
         root.addLayout(grow)
 
         # ★ 容器一律全建、跟版本无关：免费版的档位里没有「内容偏好 / 接口」，
@@ -80,8 +78,7 @@ class SettingsPage(QWidget):
         #   KeyError('pref') —— 而 Qt 槽里的异常打包后是静默的，客户看到的
         #   只是"设置页是空的"。多建两个空容器的成本可以忽略。
         self._views, self._lays = {}, {}
-        for key in ("pref", "save", "login", "license", "api", "about",
-                    "system"):
+        for key in ("pref", "save", "login", "api", "about", "system"):
             w = QWidget(self)
             lay = QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -89,7 +86,21 @@ class SettingsPage(QWidget):
             w.setVisible(False)          # 由 _sync_group 打开第一档
             self._views[key] = w
             self._lays[key] = lay
-            root.addWidget(w)
+        # ★ 2026-11-30：设计稿的设置页是「两列卡片栅格」——左边一张、右边一张，
+        #   底部的更新/反馈/解析引擎横跨整行。原来是六张全宽卡竖着叠（每张都
+        #   只有半行有内容，右半边全是空气），客户才说「跟旧版一模一样」。
+        #   窄窗口自动叠成单列（TwoColumn），避免横向滚动条。
+        #   免费版与付费版各有一套档位，同一格位会放两张卡 —— 只一张可见。
+        # ★ 2026-12-04：「授权与激活」卡下线后重排 —— 左上「内容偏好」，
+        #   右上「平台登录」；第二行左「保存设置」、右「软件更新 + 本机解析引擎」。
+        #   免费版同一格位换「关于这个免费版」/「下载与保存」。
+        grid_host = TwoColumn([
+            (self._views["about"], 0, 0, 1), (self._views["login"], 0, 0, 1),
+            (self._views["save"], 1, 0, 1), (self._views["api"], 1, 0, 1),
+            (self._views["system"], 1, 1, 1),
+        ], self)
+        root.addWidget(grid_host, 1)
+        self._grid_host = grid_host
         self._sync_group(self._group_opts[0][1])
 
         # ---------- 内容偏好（分步选择） ----------
@@ -107,7 +118,10 @@ class SettingsPage(QWidget):
         #   的控件是"游离子控件"，Qt 会把它挤成 0 尺寸 —— 客户看到的就是
         #   「内容偏好」整页空白，只有左上角一丝残影（真实投诉截图）。
         self._pref_l.addWidget(self._pref_host)
-        self._lays["pref"].addWidget(self.pref_card)
+        # ★ 2026-12-07：客户要求「设置页的内容偏好」去掉。控件照建（工作台/选题页
+        #   仍按 config 里的偏好给建议，refresh 里也还在调 _render_pref），
+        #   只是不再挂进设置页布局，也不在任何档位里露出。
+        self.pref_card.setVisible(False)
         self._render_pref()
         # ★ 免费版（2026-10-23）：「内容偏好」是给工作台/选题页做推荐用的，
         #   免费版这两个页面都没有。留着就是一张"选满 3 个才能下一步"的死卡
@@ -116,47 +130,22 @@ class SettingsPage(QWidget):
             self.pref_card.setVisible(False)
 
         # ---------- 接口与性能 ----------
-        # 说明：接口凭证（Token）已加密内置在授权码里，客户无需也无法自己填写，
-        # 所以这里不再提供 Token 输入框 —— 激活授权码即可联网使用。
-        api, al = vertical_card("接口与性能", self)
-        s = self.ctx.settings
-        # ★ 2026-11-23：付费数据通道默认为 okdata；JustOneAPI 作为可切回的
-        #   原通道保留。视频直链解析始终走 video.zacao.top，与这里无关。
-        self.provider_combo = QComboBox()
-        self.provider_combo.addItem("okdata（按次计费，推荐）", "okdata")
-        self.provider_combo.addItem("JustOneAPI（原通道）", "justoneapi")
-        current_provider = str(s.get("api_provider", "okdata") or "okdata")
-        idx = self.provider_combo.findData(current_provider)
-        self.provider_combo.setCurrentIndex(max(0, idx))
-        self.okdata_key_edit = QLineEdit(str(s.get("okdata_key") or ""))
-        self.okdata_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.okdata_key_edit.setPlaceholderText("okd_ 开头，在 okdata 控制台获取")
-        self.base_url_edit = QLineEdit(s.get("base_url", "https://api.justoneapi.com"))
-        self.timeout_edit = QLineEdit(str(s.get("timeout", 120)))
-        self.retries_edit = QLineEdit(str(s.get("max_retries", 3)))
-        self.concurrency_edit = QLineEdit(str(s.get("max_concurrency", 5)))
-        self.cache_chk = QCheckBox("启用缓存（仅 JustOneAPI 通道；okdata 自带逐笔账单与服务端缓存）")
-        self.cache_chk.setChecked(bool(s.get("cache_enabled", True)))
+        # ★ 2026-12-01：整张「接口与性能」卡下线 —— 采集凭证跟随授权码自动下发，
+        #   「数据服务 / okdata Key」与 API 地址 / 重试 / 并发这些内部参数对
+        #   短视频运营毫无意义，只会让人以为还要再配一套 Key 才能用。
+        #   这里只保留「保存设置」入口（它同时保存目录 / 登录 / 偏好）。
+        api, al = vertical_card("保存设置", self)
+        api.set_hint("保存本页的目录、登录与偏好选择")
 
-        al.addLayout(form_row("数据服务", self.provider_combo))
-        al.addLayout(form_row("okdata Key", self.okdata_key_edit))
-        al.addLayout(form_row("API 地址", self.base_url_edit))
-        al.addLayout(form_row("超时(秒)", self.timeout_edit))
-        al.addLayout(form_row("最大重试", self.retries_edit))
-        al.addLayout(form_row("最大并发", self.concurrency_edit))
-        al.addWidget(self.cache_chk)
         save_btn = QPushButton("保存设置"); save_btn.setObjectName("Primary")
         connect_guarded(save_btn.clicked, lambda *_: self._save(), on_error=lambda msg: self.fb_status.setText(msg), label="save")
         h = QHBoxLayout(); h.setSpacing(8); h.addWidget(save_btn); h.addStretch()
         al.addLayout(h)
-        info = QLabel(
-            "okdata：到 okdata.online/zh/console 用邮箱注册（新账号送 $0.10 试用），\n"
-            "把 okd_ 开头的 Key 填到上面即可按次计费；余额不过期、无月费。\n"
-            "视频直链解析始终走免费的 zacao 通道，抖音开播监控走本机免费浏览器通道，\n"
-            "这两项不花 okdata 的钱。API 地址 / 重试 / 并发仅原通道使用。\n"
-            "切回 JustOneAPI 时，凭证仍随授权码下发，无需自己填写。\n"
-            f"当前版本：v{branding.APP_VERSION}")
-        info.setStyleSheet("color:#9CA3AF;font-size:12px;")
+        # ★ 2026-12-07：版本号从这张卡里去掉 —— 下方「软件更新」卡已经写明
+        #   当前版本，同一屏出现两遍像两处各自维护的数字。
+        info = QLabel("采集凭证已内置，无需另外填写 Key。")
+        info.setObjectName("Caption")
+        info.setWordWrap(True)
         al.addWidget(info)
         self._lays["api"].addWidget(api)
         # ★ 免费版（2026-10-23）：「接口与性能」里的 API 地址 / 超时 / 重试 /
@@ -188,7 +177,7 @@ class SettingsPage(QWidget):
             if disabled:
                 btn.setEnabled(False)
             else:
-                connect_guarded(btn.clicked, lambda *_: self._start_login(p), on_error=lambda msg: self.fb_status.setText(msg), label="start login")
+                connect_guarded(btn.clicked, lambda *_, p=plat: self._start_login(p), on_error=lambda msg: self.fb_status.setText(msg), label="start login")
             row.addWidget(btn)
             self._login_btns[plat] = btn
             st = QLabel("未登录" if not disabled else "国内禁用")
@@ -200,7 +189,7 @@ class SettingsPage(QWidget):
             out.setObjectName("PlatformChip")
             out.setCursor(Qt.CursorShape.PointingHandCursor)
             out.setVisible(False)          # 仅在已登录时出现
-            connect_guarded(out.clicked, lambda *_: self._logout(p), on_error=lambda msg: self.fb_status.setText(msg), label="logout")
+            connect_guarded(out.clicked, lambda *_, p=plat: self._logout(p), on_error=lambda msg: self.fb_status.setText(msg), label="logout")
             self._logout_btns[plat] = out
             row.addWidget(out)
             row.addStretch()
@@ -209,23 +198,22 @@ class SettingsPage(QWidget):
         # 抖音，未登录不能进入软件。登录态能省下大量接口额度，故默认开启；
         # 客户环境实在登不上时可自行关闭，作者也能云端一键关闭（见 login_gate）。
         self.require_login_chk = QCheckBox("要求先登录抖音再使用（未登录时启动会先弹登录窗口）")
-        self.require_login_chk.setChecked(bool(s.get("require_login", True)))
+        self.require_login_chk.setChecked(
+            bool(self.ctx.settings.get("require_login", True)))
         self.require_login_chk.toggled.connect(self._save_require_login)
         ll.addWidget(self.require_login_chk)
 
         tip = QLabel("登录成功后会自动保存，下次打开软件仍然是「已登录」，无需重复扫码。")
-        tip.setStyleSheet("color:#9CA3AF;font-size:12px;")
+        tip.setObjectName("Caption")
         ll.addWidget(tip)
         self._lays["login"].addWidget(login)
 
-        # ---------- 授权与激活 ----------
-        # ★ 免费版这张卡改成「关于这个免费版」：它不需要也没有激活码，
-        #   留着「授权与激活」四个字，客户第一反应就是"还要买？"(2026-10-23)
-        lic, lic_l = vertical_card(
-            "关于这个免费版" if branding.APP_IS_FREE else "授权与激活", self)
-
-        # 免费版：直接说清这个版本能干嘛、不能干嘛，别让他猜
+        # ---------- 关于这个免费版（仅免费版） ----------
+        # ★ 2026-12-04：完整版的「授权与激活」整块下线 —— 采集凭证随软件
+        #   下发，客户既不用看机器码，也不用粘贴授权码。这里只保留免费版的
+        #   说明卡：它回答的是"这个版本能干嘛"，不是"怎么激活"。
         if branding.APP_IS_FREE:
+            lic, lic_l = vertical_card("关于这个免费版", self)
             lic_intro = QLabel(
                 "这个免费版只做两件事：<b>抖音视频下载</b> 和 <b>直播录制</b>。<br>"
                 "不限次数、不消耗任何接口额度，接口欠费也不影响使用。<br>"
@@ -233,73 +221,8 @@ class SettingsPage(QWidget):
                 "请下载完整版（同一台电脑可以两个都装，互不覆盖）。")
             lic_intro.setWordWrap(True)
             lic_intro.setTextFormat(Qt.TextFormat.RichText)
-        else:
-            # 注意措辞：采集服务是随授权码下发的，试用期内【连不上采集服务】。
-            # 以前这里写「N 天全功能试用」，客户试用时发现什么都采不了，
-            # 会觉得被骗 —— 文案必须和实际能力一致（2026-10-12 修正）。
-            lic_intro = QLabel(
-                f"{branding.APP_NAME} 提供 {licensing.TRIAL_DAYS} 天试用：可浏览全部界面与功能，"
-                "采集服务需激活授权码后接入。")
-            lic_intro.setStyleSheet("color:#374151;")
-        lic_l.addWidget(lic_intro)
-        self.lic_status = QLabel("正在读取授权状态…")
-        self.lic_status.setStyleSheet("color:#1565c0;font-weight:600;")
-        lic_l.addWidget(self.lic_status)
-
-        # 采集服务接入状态 —— 客户最常卡在这一步，直接在设置页给出结论和原因，
-        # 不让他点遍所有页面才发现「激活了但用不了」（2026-10-12 客户投诉补的）
-        self.svc_status = QLabel("")
-        self.svc_status.setWordWrap(True)
-        lic_l.addWidget(self.svc_status)
-
-        # 今日调用额度（只统计 JustOneAPI 调用；抖音直连的抓取/下载不占额度）
-        self.quota_label = QLabel("")
-        self.quota_label.setStyleSheet("color:#374151;font-size:12px;")
-        lic_l.addWidget(self.quota_label)
-
-        # 机器码 + 激活码这一整块装进一个 QWidget，免费版整体隐藏。
-        # 早期是逐个控件 setVisible(False)，漏一个就露出「激活码：」几个孤字，
-        # 客户以为"要激活才能用"（2026-10-23 投诉原话）。
-        lic_dev = QWidget()
-        dev_l = QVBoxLayout(lic_dev)
-        dev_l.setContentsMargins(0, 0, 0, 0)
-        dev_l.setSpacing(8)
-
-        mrow = QHBoxLayout()
-        mrow.addWidget(QLabel("本机机器码："))
-        self.machine_label = QLabel(licensing.machine_id())
-        self.machine_label.setStyleSheet("font-family:Consolas;font-weight:700;color:#c62828;")
-        mrow.addWidget(self.machine_label)
-        copy_btn = QPushButton("复制机器码"); connect_guarded(copy_btn.clicked, lambda *_: self._copy_machine(), on_error=lambda msg: self.fb_status.setText(msg), label="copy machine")
-        mrow.addWidget(copy_btn)
-        mrow.addStretch()
-        dev_l.addLayout(mrow)
-
-        dev_l.addWidget(QLabel("激活码（粘贴后点「立即激活」）："))
-        self.lic_input = QTextEdit(); self.lic_input.setMaximumHeight(60)
-        dev_l.addWidget(self.lic_input)
-        brow = QHBoxLayout()
-        act = QPushButton("✔ 立即激活"); act.setObjectName("Primary")
-        connect_guarded(act.clicked, lambda *_: self._activate(), on_error=lambda msg: self.fb_status.setText(msg), label="activate")
-        imp = QPushButton("📂 从 .lic 导入"); connect_guarded(imp.clicked, lambda *_: self._import_lic(), on_error=lambda msg: self.fb_status.setText(msg), label="import lic")
-        ref = QPushButton("刷新状态"); connect_guarded(ref.clicked, lambda *_: self._refresh_license(), on_error=lambda msg: self.fb_status.setText(msg), label="refresh license")
-        clr = QPushButton("清除激活"); connect_guarded(clr.clicked, lambda *_: self._clear_lic(), on_error=lambda msg: self.fb_status.setText(msg), label="clear lic")
-        brow.addWidget(act); brow.addWidget(imp); brow.addWidget(ref); brow.addWidget(clr)
-        brow.addStretch()
-        dev_l.addLayout(brow)
-        lic_l.addWidget(lic_dev)
-        self._lic_dev_box = lic_dev
-        if branding.APP_IS_FREE:
-            lic_dev.setVisible(False)
-
-        self.lic_hint = QLabel("")
-        self.lic_hint.setStyleSheet("color:#6B7280;font-size:12px;")
-        self.lic_hint.setWordWrap(True)
-        lic_l.addWidget(self.lic_hint)
-        # ★ 2026-11-15 修既有 bug：分档改造时这里漏改成 self._lays，
-        #   授权卡被直接挂到 root —— 结果「授权与激活」档永远是空的，
-        #   而其它每一档底部都多出一张授权卡 + 一大块空白。归位到自己的档。
-        self._lays["license"].addWidget(lic)
+            lic_l.addWidget(lic_intro)
+            self._lays["about"].addWidget(lic)
 
         # ---------- 软件更新 ----------
         up, up_l = vertical_card("软件更新", self)
@@ -307,12 +230,9 @@ class SettingsPage(QWidget):
             f"当前版本：v{branding.APP_VERSION}（作者发布新版本后，软件启动会自动检查并弹窗提示，"
             "点「立即更新」即自动下载安装）"))
         urow = QHBoxLayout()
-        urow.addWidget(QLabel("更新地址："))
-        self.update_url = QLineEdit(self.ctx.get_setting("update_feed_url", branding.UPDATE_FEED_URL or ""))
-        urow.addWidget(self.update_url, 1)
-        save_url = QPushButton("保存地址"); connect_guarded(save_url.clicked, lambda *_: self._save_update_url(), on_error=lambda msg: self.fb_status.setText(msg), label="save update url")
-        urow.addWidget(save_url)
-        up_l.addLayout(urow)
+        # ★ 2026-12-01：「更新地址」这行下线 —— 那是作者发布端的配置项，
+        #   放在客户设置页里既容易被误改（改错就再也收不到更新），
+        #   也与短视频运营无关。更新源仍由 branding.UPDATE_FEED_URL 固定下发。
         self.update_auto = QCheckBox("启动时自动检查更新")
         self.update_auto.setChecked(bool(self.ctx.get_setting("update_auto_check", True)))
         self.update_auto.toggled.connect(lambda _v: self._save_update_cfg())
@@ -328,77 +248,20 @@ class SettingsPage(QWidget):
         up_l.addWidget(self.update_status)
         self._lays["system"].addWidget(up)
 
-        # ---------- 反馈与日志 ----------
-        fb, fb_l = vertical_card("反馈与日志（遇到问题一键发给作者）", self)
-        fb_l.addWidget(QLabel(
-            "点「提交反馈」会把【描述 + 最近运行日志 + 环境信息】打成压缩包放到桌面，通过微信发给作者即可。"))
-        frow = QHBoxLayout()
-        frow.addWidget(QLabel("反馈类型："))
-        self.fb_kind = QComboBox()
-        self.fb_kind.addItems(["Bug / 报错", "功能建议", "使用问题", "其他"])
-        frow.addWidget(self.fb_kind)
-        self.fb_logs = QCheckBox("附带最近日志（建议勾选）"); self.fb_logs.setChecked(True)
-        frow.addWidget(self.fb_logs); frow.addStretch()
-        fb_l.addLayout(frow)
-        fb_l.addWidget(QLabel("问题 / 建议描述："))
-        self.fb_text = QPlainTextEdit(); self.fb_text.setMaximumHeight(80)
-        fb_l.addWidget(self.fb_text)
-        brow3 = QHBoxLayout()
-        submit = QPushButton("📮 提交反馈"); submit.setObjectName("Primary")
-        connect_guarded(submit.clicked, lambda *_: self._submit_feedback(), on_error=lambda msg: self.fb_status.setText(msg), label="submit feedback")
-        send_logs = QPushButton("📋 一键发日志"); connect_guarded(send_logs.clicked, lambda *_: self._send_logs(), on_error=lambda msg: self.fb_status.setText(msg), label="send logs")
-        open_logs = QPushButton("📂 打开日志目录"); connect_guarded(open_logs.clicked, lambda *_: self._open_logs(), on_error=lambda msg: self.fb_status.setText(msg), label="open logs")
-        brow3.addWidget(submit); brow3.addWidget(send_logs); brow3.addWidget(open_logs)
-        brow3.addStretch()
-        fb_l.addLayout(brow3)
-        contact = branding.APP_CONTACT or "（见授权与激活里的联系方式）"
-        self.fb_status = StatusLine(f"作者联系方式：{contact}")
-        fb_l.addWidget(self.fb_status)
-        self._lays["system"].addWidget(fb)
-
-        # ---------- 匿名故障摘要（P0，2026-11-15） ----------
-        # 独立一档，不塞进「反馈与日志」：这是隐私开关，客户必须一眼看到
-        # 「发了什么、没发什么」，不能藏在折叠说明里。默认关闭；没配通道时
-        # 界面明说「不会联网发送任何内容」。
-        dg, dg_l = vertical_card("匿名故障摘要（默认关闭）", self)
-        dg_l.addWidget(QLabel(
-            "开启后只记录：软件版本、故障类别、失败步骤、错误码、出口模式、结果。"
-            "不记录视频链接、账号、文案、机器码、授权码、客户名或本地路径。"))
-        self.diag_enable = QCheckBox("允许匿名上报故障摘要")
-        self.diag_enable.setChecked(
-            bool(self.ctx.get_setting("diag_report_enabled", False)))
-        connect_guarded(self.diag_enable.toggled,
-                        lambda *_: self._save_diag_cfg(),
-                        on_error=lambda m: self.fb_status.setText(m),
-                        label="保存故障摘要开关")
-        dg_l.addWidget(self.diag_enable)
-        self.diag_channel = QLabel("")
-        self.diag_channel.setWordWrap(True)
-        dg_l.addWidget(self.diag_channel)
-        self._refresh_diag_channel()
-        drow = QHBoxLayout()
-        btn_copy = QPushButton("复制运行体检结论")
-        btn_full = QPushButton("完整体检（实测网络）")
-        btn_open = QPushButton("查看本地记录")
-        for btn, slot, label in (
-                (btn_copy, lambda *_: self._copy_health(), "复制体检结论"),
-                (btn_full, lambda *_: self._full_health(), "完整体检"),
-                (btn_open, lambda *_: self._open_diag_records(), "查看本地记录")):
-            connect_guarded(btn.clicked, slot,
-                            on_error=lambda m: self.fb_status.setText(m),
-                            label=label)
-            drow.addWidget(btn)
-        drow.addStretch()
-        dg_l.addLayout(drow)
-        self._lays["system"].addWidget(dg)
+        # ---------- 反馈与日志 / 匿名故障摘要（2026-12-04 下线） ----------
+        # 这两张卡随「反馈与日志」「匿名故障摘要」板块一起删除。客户要日志时
+        # 走侧栏常驻的「导出日志」按钮（gui_qt/widgets/log_export.py）。
 
         # ---------- 本机解析引擎（可选、免费；完整版 / 免费版都可见） ----------
         st = self.ctx.settings
-        lp_card, lp_l = vertical_card("本机解析引擎（免费、可选）", self)
+        lp_card, lp_l = vertical_card("本机解析引擎（免费、可选） / 作者解析服务", self)
         lp_info = QLabel(
-            "点「一键部署」即可：软件自带运行环境，不用装 Python、不用联网、不花采集额度；"
-            "解析优先走本机，没部署或失败时自动退回原有通道。\n"
-            "仅处理自有或已获授权内容；小红书等平台触发风控时需先配置对应 Cookie。"
+            "两种用法二选一，都不用给第三方 API 充值：\n"
+            "① 本机引擎：点「一键部署」，软件自带运行环境，不用装 Python、不用联网；"
+            "解析优先走本机，失败自动退回原有通道。\n"
+            "② 作者解析服务：把作者给你的「服务地址 + 服务 Key」填到下面，"
+            "勾「启用」再点「检查服务」即可；远程模式无需在本机部署或启停任何东西。\n"
+            "仅处理自有或已获授权内容；小红书等平台触发风控时由服务端配置 Cookie。"
         )
         lp_info.setWordWrap(True)
         lp_info.setObjectName("Caption")
@@ -433,7 +296,17 @@ class SettingsPage(QWidget):
             lrow.addWidget(btn)
         lrow.addStretch()
         lp_l.addLayout(lrow)
+        # ★ 2026-12-03：「启用」勾了就要算数 —— 之前只有点页面底部「保存」才
+        #   落盘，客户勾完直接去「短剧下载」，那里读到的仍是关闭状态，
+        #   提示一直亮着、解析也回退到远程（实测客户反馈）。改成勾选即保存。
+        self.local_enable_chk.toggled.connect(self._on_local_enable_toggled)
         self._lays["system"].addWidget(lp_card)
+
+        # ---------- 页面状态行 ----------
+        # ★ 2026-12-04：「反馈与日志」卡下线后，保存 / 登录 / 更新 / 解析的
+        #   结果与报错统一写这一行。放页面底部，任何一档都看得见。
+        self.fb_status = StatusLine("", self)
+        root.addWidget(self.fb_status)
 
         # ★ 2026-10-27：每档末尾必须垫一根弹簧。分档后单档内容常常比窗口矮，
         #   QVBoxLayout 会把多出来的高度分给「可以被拉长」的那一项 —— 实测
@@ -442,10 +315,19 @@ class SettingsPage(QWidget):
         for _lay in self._lays.values():
             _lay.addStretch(1)
 
+        # ★ 2026-11-30：空档位容器必须藏起来。免费版/付费版各有一套档位，另一套
+        #   的容器是空的，却和可见卡占同一个栅格位 —— QWidget 会拿页面底色把
+        #   卡片整个盖住（实拍：设置页左列一片空白）。只剩弹簧 = 空档。
+        for w in self._views.values():
+            w.setVisible(w.layout().count() > 1)
+
     # ----------------------------------------------------------- 分组切换
     def _sync_group(self, key: str):
-        for k, w in self._views.items():
-            w.setVisible(k == key)
+        # ★ 2026-11-30：设计稿的设置页是一页滚到底的分组卡片流，不是档位切换。
+        #   有卡片的档位常驻显示；空档位（另一版本的那套）隐藏，否则会盖住
+        #   同一栅格位上的卡片。
+        for w in self._views.values():
+            w.setVisible(w.layout().count() > 1)
 
     def apply_theme(self, mode: str):
         """主窗口切主题时广播到这里（用了 kit 自绘控件就必须实现）。"""
@@ -634,16 +516,6 @@ class SettingsPage(QWidget):
         # 接口凭证由授权码内嵌提供，界面已不再让客户填写；
         # 但本机配置文件里若已存有 Token（作者自用 / 历史用户），必须原样保留，
         # 否则一保存就把联网能力弄丢了。
-        s["api_provider"] = self.provider_combo.currentData() or "okdata"
-        s["okdata_key"] = self.okdata_key_edit.text().strip()
-        s["base_url"] = self.base_url_edit.text().strip()
-        try:
-            s["timeout"] = int(self.timeout_edit.text() or 120)
-            s["max_retries"] = int(self.retries_edit.text() or 3)
-            s["max_concurrency"] = int(self.concurrency_edit.text() or 5)
-        except ValueError:
-            pass
-        s["cache_enabled"] = self.cache_chk.isChecked()
         # 本机解析引擎：和采集通道完全隔离，只写自己的四个键
         s["local_parser_enabled"] = self.local_enable_chk.isChecked()
         s["local_parser_base_url"] = self.local_url_edit.text().strip() or "http://127.0.0.1:8051"
@@ -653,28 +525,49 @@ class SettingsPage(QWidget):
         # 落盘到本机 config.json —— 否则重启后 Token 丢失（旧版行为，必须保留）
         self.ctx.save_settings()
 
-        # 用最新 Token 重建客户端与下载器：填完保存即可直接解析 / 下载
+        # 用最新配置重建客户端与下载器：保存完即可直接解析 / 下载
         if self.ctx.connect_real_client():
-            try:
-                self.ctx.client.config.timeout = s["timeout"]
-                self.ctx.client.config.max_retries = s["max_retries"]
-                self.ctx.client.config.max_concurrency = s["max_concurrency"]
-                self.ctx.client.config.cache_enabled = s["cache_enabled"]
-            except Exception:  # noqa: BLE001
-                pass
             self.ctx.ensure_downloader()
-            self.fb_status.setText("设置已保存，已接入采集服务（可直接解析 / 下载）")
-        elif str(s.get("api_provider")) == "justoneapi":
-            self.fb_status.setText(
-                "设置已保存；当前未激活授权码，处于演示模式。"
-                "请在下方「授权与激活」粘贴授权码后点「立即激活」")
+            self.fb_status.setText("设置已保存，可以直接解析 / 下载")
+            self.fb_status.mark("ok")
         else:
             self.fb_status.setText(
-                "设置已保存；还没填 okdata Key，付费采集暂不可用。"
-                "请到 okdata.online 注册后把 okd_ 开头的 Key 填到上面。"
-                "（视频解析与下载仍可正常使用）")
+                "设置已保存；采集服务这次没连上（多半是网络或代理拦了），"
+                "解析与下载不受影响，稍后重启软件会再自动接入")
+            self.fb_status.mark("warn")
 
     # ----------------------------------------------------------- 本机解析引擎
+    def _on_local_enable_toggled(self, checked: bool) -> None:
+        """勾选 / 取消勾选立刻写盘，不让客户再去找「保存」按钮。
+
+        ★ 2026-12-03：客户勾了「启用本机解析引擎」后直接去短剧下载页，
+          由于没点底部保存，config.json 里仍是 false：页面提示「未启用」、
+          解析回退远程后报「不是解析服务能认的格式」。开关必须即时生效。
+        """
+        s = self.ctx.settings
+        s["local_parser_enabled"] = bool(checked)
+        s["local_parser_base_url"] = (
+            self.local_url_edit.text().strip() or "http://127.0.0.1:8051")
+        s["local_parser_api_key"] = self.local_key_edit.text().strip()
+        s["local_parser_dir"] = self.local_dir_edit.text().strip()
+        try:
+            self.ctx.save_settings()
+        except Exception as exc:                       # noqa: BLE001
+            self.local_status.setText(f"本机解析引擎开关保存失败：{exc}")
+            return
+        self.local_status.setText(
+            "已启用本机解析引擎（设置已保存）" if checked
+            else "已停用本机解析引擎（设置已保存）")
+        # ★ 2026-12-05：勾上「启用」就顺手把服务拉起来，不让客户再找「启动服务」；
+        #   停止服务仍要客户自己点（关闭开关只代表"不用它"，不替他杀进程）。
+        if checked:
+            try:
+                from justoneapi_collector import local_media_parser as lmp
+                if lmp.is_local(self.local_url_edit.text().strip() or lmp.DEFAULT_BASE_URL):
+                    self._local_start()
+            except Exception:                          # noqa: BLE001
+                pass
+
     def _local_check(self):
         self._local_run("check")
 
@@ -693,6 +586,13 @@ class SettingsPage(QWidget):
 
         url = self.local_url_edit.text().strip() or lmp.DEFAULT_BASE_URL
         directory = self.local_dir_edit.text().strip()
+        # 连作者自建的远程服务时，本机不需要部署 / 启动 / 停止任何进程，
+        # 也不能让客户误点「一键部署」在本机白白解压 33MB 再起一个服务。
+        if action in ("deploy", "start", "stop") and not lmp.is_local(url):
+            self.local_status.setText(
+                "当前填的是远程服务地址（作者解析服务）：本机无需部署或启停。"
+                "请填对「服务地址 + 服务 Key」，勾「启用」，点「检查服务」确认连通即可。")
+            return
         self._local_action = action
         self.local_status.setText("正在处理，请稍候…")
 
@@ -730,7 +630,14 @@ class SettingsPage(QWidget):
         ok, msg = result if isinstance(result, tuple) else (bool(result), str(result))
         action = getattr(self, "_local_action", "")
         if action == "check":
-            self.local_status.setText(("服务正常：" if ok else "未就绪：") + msg)
+            try:
+                from justoneapi_collector import local_media_parser as lmp
+                u = self.local_url_edit.text().strip() or lmp.DEFAULT_BASE_URL
+                mode = lmp.mode_label(u)
+            except Exception:                               # noqa: BLE001
+                mode = "解析服务"
+            self.local_status.setText(
+                f"{mode} · " + (("服务正常：" if ok else "未就绪：") + msg))
             return
         self.local_status.setText(("完成：" if ok else "失败：") + msg)
         if action == "deploy" and ok:
@@ -840,162 +747,17 @@ class SettingsPage(QWidget):
         if platform == "douyin":
             QTimer.singleShot(300, self._recheck_login_gate)
 
-    # ----------------------------------------------------------- 授权
-    def focus_activation(self):
-        """从「付费须知」弹窗跳过来时：滚到授权区并把光标放进输入框。
-
-        客户点「去激活授权码」时心里已经决定要买了，这时候还要他在一长串
-        设置里自己找「授权与激活」在哪，是把到口的转化白白漏掉。
-        页面被 main_window 套在 QScrollArea 里，所以顺着父链找滚动容器。
-        """
-        try:
-            node = self.lic_status
-            while node is not None and not isinstance(node, QScrollArea):
-                node = node.parent()
-            if node is not None:
-                node.ensureWidgetVisible(self.lic_status)
-        except Exception:                                      # noqa: BLE001
-            pass
-        try:
-            self.lic_input.setFocus()
-        except Exception:                                      # noqa: BLE001
-            pass
-
-    def _refresh_license(self):
-        # ★ 免费版（2026-10-23）：别显示「授权状态：未激活」—— 客户看到
-        #   「未激活」会以为自己缺了什么、或者软件没装好。这里直接说清能力。
-        #   也不调 _refresh_service_status()：免费版本来就不连采集服务，
-        #   那一行会显示红字「✘ 采集服务未连接」，等于自己给自己报故障。
-        if branding.APP_IS_FREE:
-            self.lic_status.setStyleSheet("color:#1565c0;font-weight:600;")
-            self.lic_status.setText("免费版 · 永久可用，下载与录制不限次数")
-            hint = ("想要公众号运营、小红书笔记、热榜、关键词、文案仿写、GEO 监测？"
-                    "下载完整版即可，两个版本可以同时安装、互不覆盖。")
-            if branding.APP_CONTACT:
-                hint += f"\n联系方式：{branding.APP_CONTACT}"
-            self.lic_hint.setText(hint)
-            self.svc_status.setText("")
-            self._refresh_quota()
-            return
-        st = licensing.current()
-        state = st.get("state")
-        # free 用蓝色而不是红色：免费版是一个正常可用的档位，不是「出错」。
-        # 标红会让人以为软件坏了，进而直接卸载 —— 那正好和引流目的相反。
-        color = {"licensed": "#2e7d32", "trial": "#ef6c00",
-                 "free": "#1565c0"}.get(state, "#c62828")
-        self.lic_status.setStyleSheet(f"color:{color};font-weight:600;")
-        self.lic_status.setText(f"授权状态：{st.get('label') or '未激活'}")
-        if state != "licensed":
-            self.lic_hint.setText(licensing.purchase_hint())
-        else:
-            self.lic_hint.setText("")
-        self._refresh_service_status()
-        self._refresh_quota()
-
-    def _refresh_service_status(self):
-        """在设置页直接给出「采集服务到底通没通、为什么不通」的结论。"""
-        # ★ 免费版不含采集功能，这一行必须留空 —— 否则它会红字报
-        #   「✘ 采集服务未连接」，客户拿去找人修一个根本不存在的问题。
-        if branding.APP_IS_FREE:
-            self.svc_status.setText("")
-            return
-        if self.ctx.client is not None:
-            self.svc_status.setStyleSheet("color:#2e7d32;font-size:12px;font-weight:600;")
-            self.svc_status.setText("✔ 采集服务已连接，可以正常抓取数据。")
-            return
-        title, detail = connection_diagnosis()
-        self.svc_status.setStyleSheet("color:#c62828;font-size:12px;font-weight:600;")
-        # 弹窗里的长说明在页面上压缩成一句话，细节留给弹窗和联系方式
-        first = detail.split("\n\n")[0].replace("\n", " ")
-        self.svc_status.setText(f"✘ 采集服务未连接 —— {title}：{first}")
-
-    def _refresh_quota(self):
-        """渲染「今日调用额度」一行。"""
-        # ★ 免费版（2026-10-23）：免费版永远不碰接口，额度这回事不存在。
-        #   放在最前面判：客户就算把完整版的授权码粘进来也不显示数字，
-        #   否则客户会问「我明明没买，怎么显示 30 次」。
-        if branding.APP_IS_FREE:
-            self.quota_label.setStyleSheet("color:#1565c0;font-size:12px;")
-            self.quota_label.setText(
-                "今日额度：免费版下载与录制不限量（不消耗接口额度）")
-            return
-        try:
-            from justoneapi_collector import quota
-            q = quota.summary()
-        except Exception:                                # noqa: BLE001
-            self.quota_label.setText("")
-            return
-        plan = (licensing.current().get("plan") or "").strip()
-        if licensing.current().get("state") == "free":
-            # 免费版的下载/录制走的是零成本链路，压根不经过额度统计。
-            # 这里要是照常显示「今日额度 5/5」，用户会以为下载只能用 5 次。
-            # ★ v1.20.0：免费档的下载/录制已改为不限量，文案跟着改。
-            self.quota_label.setStyleSheet("color:#1565c0;font-size:12px;")
-            self.quota_label.setText(
-                "今日额度：免费版下载与录制不限量（采集类功能需激活后才有额度）")
-            return
-        if q["unlimited"]:
-            txt = f"今日额度：不限量（套餐：{plan or '不限'}），已用 {q['used']} 次"
-            color = "#2e7d32"
-        elif q["limit"] <= 0:
-            txt = "今日额度：不可用（未激活或授权已过期）"
-            color = "#c62828"
-        else:
-            left = q["remaining"]
-            txt = (f"今日额度：{left}/{q['limit']} 次"
-                   f"（套餐：{plan or '标准'}，已用 {q['used']} 次，明天 0 点重置）")
-            color = "#2e7d32" if left > 0 else "#c62828"
-        self.quota_label.setStyleSheet(f"color:{color};font-size:12px;")
-        self.quota_label.setText(txt)
-
-    def _copy_machine(self):
-        from PySide6.QtWidgets import QApplication
-        QApplication.clipboard().setText(licensing.machine_id())
-
-    def _activate(self):
-        code = self.lic_input.toPlainText().strip()
-        if not code:
-            self.lic_hint.setText("请先粘贴授权码")
-            return
-        ok, msg = licensing.activate(code)
-        if ok:
-            self.lic_input.clear()
-            # 授权码若内嵌 Token，立即接入真实采集服务（无需重启）
-            self.ctx.connect_real_client()
-            self._refresh_license()
-        else:
-            self.lic_hint.setText(f"激活失败：{msg}\n机器码：{licensing.machine_id()}\n{licensing.purchase_hint()}")
-
-    def _import_lic(self):
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "选择授权文件", "", "授权文件 (*.lic)")
-        if not path:
-            return
-        code = licensing.read_license_file(Path(path))
-        if not code:
-            self.lic_hint.setText("该文件里没有找到授权码")
-            return
-        self.lic_input.setPlainText(code)
-        self._activate()
-
-    def _clear_lic(self):
-        licensing.deactivate()
-        # 回到演示模式（真实采集服务断开）
-        self.ctx.client = None
-        self._refresh_license()
-        self.lic_hint.setText("已清除本机激活")
-
     # ----------------------------------------------------------- 更新
     def _save_update_cfg(self):
-        """把更新地址与「启动时自动检查」落盘（旧版只在点保存地址时存）。"""
-        self.ctx.settings["update_feed_url"] = self.update_url.text().strip()
+        """把「启动时自动检查」落盘。
+
+        ★ 2026-12-04 修：这里原来还写 self.update_url —— 那一行输入框已在
+          2026-12-01 下线，于是每次切换开关 / 点检查更新都抛
+          AttributeError: 'SettingsPage' object has no attribute 'update_url'。
+          更新源固定由 branding.UPDATE_FEED_URL 下发，界面不再保存地址。
+        """
         self.ctx.settings["update_auto_check"] = self.update_auto.isChecked()
         self.ctx.save_settings()
-
-    def _save_update_url(self):
-        self._save_update_cfg()
-        self.update_status.setText("更新配置已保存")
-        self.update_status.mark("ok")
 
     def _reset_update_prompt(self):
         """清除「跳过此版本」记录 —— 之前跳过过新版本的用户点这里可恢复提示。"""
@@ -1018,121 +780,3 @@ class SettingsPage(QWidget):
         maybe_check_update(self, self.ctx, manual=True,
                            on_message=lambda t: self.update_status.setText(t))
 
-    # ----------------------------------------------------------- 反馈
-    def _submit_feedback(self):
-        note = self.fb_text.toPlainText().strip()
-        if not note:
-            self.fb_status.setText("建议至少写一句问题描述，作者定位会快很多")
-            self.fb_status.mark("warn")
-            return
-        self._pack_feedback(self.fb_kind.currentText(), note,
-                           self.fb_logs.isChecked())
-
-    def _send_logs(self):
-        self._pack_feedback("日志", "（用户直接发送了日志，未填写描述）", True)
-
-    def _pack_feedback(self, kind, note, with_logs):
-        try:
-            # ★ make_support_bundle 的参数名是 include_logs（2026-11-15 修复）：
-            #   之前这里传 with_logs=，直接 TypeError 被下面 except 吞成
-            #   「打包失败：…」—— 「一键发日志」按钮其实一直是坏的。
-            path = support.make_support_bundle(
-                kind=kind, note=note, include_logs=with_logs,
-                current_token=str(self.ctx.settings.get("token") or ""))
-            support.open_in_explorer(path)
-            self.fb_status.setText(f"已打包到桌面：{path.name}，请通过微信发给作者")
-            self.fb_status.mark("ok")
-        except Exception as e:  # noqa: BLE001
-            self.fb_status.setText(f"打包失败：{e}")
-            self.fb_status.mark("error")
-
-    def _open_logs(self):
-        try:
-            support.open_in_explorer(support._iter_log_files()[0] if support._iter_log_files() else Path("."))
-        except Exception:  # noqa: BLE001
-            pass
-
-    # ----------------------------------------------------------- 匿名故障摘要
-    def _save_diag_cfg(self, _checked=False):
-        """开关落盘。★ 关掉后本地仍记脱敏摘要，但永远不会外发。"""
-        on = bool(self.diag_enable.isChecked())
-        self.ctx.settings["diag_report_enabled"] = on
-        self.ctx.save_settings()
-        self._refresh_diag_channel()
-        diagnostics.record_event(self.ctx, "diag_toggle",
-                                 result="on" if on else "off")
-        tail = ("；上报通道已配置" if diagnostics.endpoint(self.ctx)
-                else "；通道未配置，不会联网发送")
-        self.fb_status.setText(("已开启" if on else "已关闭")
-                               + "匿名故障摘要" + tail)
-        self.fb_status.mark("ok")
-
-    def _refresh_diag_channel(self):
-        """只显示状态，不把服务器地址暴露给客户（也避免误填）。"""
-        ep = diagnostics.endpoint(self.ctx)
-        on = bool(self.diag_enable.isChecked())
-        if not ep:
-            txt = "上报通道：未配置 · 只在本机记录，软件不会联网发送任何内容。"
-        elif on:
-            txt = "上报通道：已配置且已开启 · 仅发送上方列出的字段。"
-        else:
-            txt = "上报通道：已配置但未开启 · 只在本机记录。"
-        self.diag_channel.setText(txt)
-
-    def _copy_health(self):
-        """快速体检：不联网、毫秒级，结论可直接复制发作者。"""
-        self._show_health_text(diagnostics.health_report(self.ctx), False)
-
-    def _full_health(self):
-        """完整体检：真发请求探测出口，必须丢 Worker，否则界面会僵住数秒。"""
-        self.fb_status.setText("正在实测网络出口（最多 5 秒）…")
-        self.fb_status.mark("idle")
-
-        def run(worker):
-            return diagnostics.health_report(self.ctx, probe_network=True)
-
-        w = Worker(run)
-        self._diag_worker = w          # 保活：QThread 被 GC 会直接崩进程
-        connect_guarded(w.done, self._on_health_done,
-                        on_error=lambda m: self._set_health_error(m),
-                        label="完整体检结果")
-        connect_guarded(w.error, self._set_health_error,
-                        on_error=lambda m: self.fb_status.setText(m),
-                        label="完整体检失败")
-        w.start()
-
-    def _on_health_done(self, text):
-        self._show_health_text(str(text or ""), True)
-
-    def _set_health_error(self, msg):
-        self.fb_status.setText(f"完整体检失败：{msg}")
-        self.fb_status.mark("error")
-
-    def _show_health_text(self, text: str, probed: bool):
-        try:
-            QApplication.clipboard().setText(text)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            LogDialog(
-                self, title="运行体检完成",
-                summary="体检结论已复制到剪贴板。",
-                body="点「显示详细信息」查看全文；这份结论不含任何身份信息，"
-                     "可直接粘贴发给作者。",
-                detail=text,
-                note=("已实测网络出口" if probed
-                      else "未实测网络（点「完整体检」可补测）"),
-                show_export=False, tone="success",
-            ).show_nonmodal()
-        except Exception:                                    # noqa: BLE001
-            pass
-        self.fb_status.setText("体检结论已复制，可直接粘贴发给作者")
-        self.fb_status.mark("ok")
-
-    def _open_diag_records(self):
-        d = diagnostics.events_dir()
-        try:
-            d.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        support.open_in_explorer(d)

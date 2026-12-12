@@ -72,24 +72,24 @@ def _make_splash():
 
     w, h = 460, 260
     pix = QPixmap(w, h)
-    pix.fill(QColor("#0B0E14"))                 # 官网同一墨色
+    pix.fill(QColor("#0A0B0E"))                 # 设计稿画布色
     p = QPainter(pix)
     try:
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        # 顶部柠檬色能量条
-        p.fillRect(0, 0, w, 6, QColor("#C8F751"))
+        # 顶部能量条（橙）
+        p.fillRect(0, 0, w, 6, QColor("#FF6A3D"))
         # 主标题
         f = QFont()
         f.setPointSize(28)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QColor("#C8F751"))
+        p.setPen(QColor("#E9ECF2"))
         p.drawText(0, 74, w, 50, Qt.AlignmentFlag.AlignCenter, "流量捕手")
         # 副标题
         f2 = QFont()
         f2.setPointSize(12)
         p.setFont(f2)
-        p.setPen(QColor("#98A1AF"))
+        p.setPen(QColor("#A4ACBC"))
         try:
             from justoneapi_collector.branding import APP_DISPLAY_NAME, APP_VERSION
             sub = f"{APP_DISPLAY_NAME}  v{APP_VERSION}"
@@ -100,7 +100,7 @@ def _make_splash():
         f3 = QFont()
         f3.setPointSize(11)
         p.setFont(f3)
-        p.setPen(QColor("#C8F751"))
+        p.setPen(QColor("#FF8A5F"))
         p.drawText(0, 196, w, 30, Qt.AlignmentFlag.AlignCenter, "正在启动，请稍候…")
     finally:
         p.end()
@@ -135,6 +135,27 @@ def build_context() -> AppContext:
         except Exception:                                       # noqa: BLE001
             ctx.project_manager = None
     return ctx
+
+
+def _start_local_parser_async() -> None:
+    """后台自动拉起本机解析引擎（仅当客户勾了「启用」且已部署）。"""
+    import threading
+
+    def bootstrap() -> None:
+        try:
+            from justoneapi_collector import local_media_parser as lmp
+            ok, msg = lmp.autostart_if_enabled()
+            if msg:
+                try:
+                    from justoneapi_collector.logger import get_logger
+                    get_logger("local_parser").info(
+                        "开机自启本机解析引擎：%s（%s）", "成功" if ok else "未就绪", msg)
+                except Exception:                               # noqa: BLE001
+                    pass
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    threading.Thread(target=bootstrap, name="local-parser-autostart", daemon=True).start()
 
 
 def run() -> None:
@@ -181,8 +202,14 @@ def run() -> None:
             pass                        # 动效装不上只能降级为瞬时 hover
 
         ctx = build_context()
+        # 本机解析引擎：客户勾了「启用」就随软件启动自动拉起（后台线程，不拖慢启动）。
+        _start_local_parser_async()
         window = MainWindow(ctx)
         window.resize(1180, 760)
+        # 默认深色（2026-11-30）：设计稿是深色主题。页面里大量自绘组件
+        # 构造时按浅色初始化，只有走一遍主题切换流程才会全部重刷成深色，
+        # 所以这里不是"设个标志"，而是真的切一次。
+        window.set_theme("dark")
 
         # 强制登录门（2026-10-11 新增）：要求先登录抖音再使用。
         # 登录态让作品抓取 / 视频解析走账号直连通道，不烧接口额度。

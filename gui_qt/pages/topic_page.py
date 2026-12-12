@@ -10,13 +10,13 @@ from PySide6.QtWidgets import (QComboBox, QHeaderView, QHBoxLayout, QLabel, QLin
                                QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ._base import (StatusLine, Worker, append_log, cell_num, connect_guarded,
-                    confirm_destructive, connection_diagnosis, danger_button,
-                    fill_platform_box, guide_banner, log_panel, page_title,
-                    require_feature, selected_row_links, send_to_script,
-                    vertical_card)
+from ._base import (StatusLine, TwoColumn, Worker, append_log, cell_num,
+                    connect_guarded, confirm_destructive, connection_diagnosis,
+                    danger_button, fill_platform_box, guide_banner,
+                    log_panel, notice_label, page_title, require_feature,
+                    selected_row_links, send_to_script, vertical_card)
 
-from gui_qt.widgets.stat import StatCard, TopBars, _fmt_num, stat_row
+from gui_qt.widgets.stat import BigNumber, TopBars, _fmt_num
 
 from justoneapi_collector.topic_mining import (COMMENT_EXPORT_COLUMNS,
                                               RANKED_POST_COLUMNS, analyze_comments,
@@ -32,105 +32,172 @@ class TopicPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
+        self._mode = "light"          # KPI 卡自己画边框，要跟着主题换色
         self._build_ui()
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("选题挖掘"))
-        root.addWidget(guide_banner("选题挖掘", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("选题挖掘")
+        self._head.add_action(guide_banner("选题挖掘", self))
+        root.addWidget(self._head)
 
-        # 爆款挖掘
-        top, top_l = vertical_card("爆款选题挖掘（低粉高赞 = 以小博大）", self)
-        r1 = QHBoxLayout()
-        r1.addWidget(QLabel("平台："))
-        self.platform = QComboBox(); fill_platform_box(self.platform)
+        # ---- KPI 四卡 -------------------------------------------------
+        krow = QHBoxLayout()
+        krow.setSpacing(16)
+        self.k_posts = BigNumber("挖到作品", "—", "条", "符合以小博大条件",
+                                 mode=self._mode, size=25, boxed=True)
+        self.k_ratio = BigNumber("最高爆粉比", "—", "", "点赞 ÷ 粉丝",
+                                 mode=self._mode, size=25, boxed=True)
+        self.k_avg = BigNumber("平均点赞", "—", "", "这批作品的中位水平",
+                               mode=self._mode, size=25, boxed=True)
+        self.k_cmt = BigNumber("评论洞察", "—", "条", "痛点 / 需求聚类",
+                               mode=self._mode, size=25, boxed=True)
+        self._kpis = [self.k_posts, self.k_ratio, self.k_avg, self.k_cmt]
+        for w in self._kpis:
+            krow.addWidget(w, 1)
+        root.addLayout(krow)
+
+        # ---- 两列：挖掘条件 | 这批结果 --------------------------------
+        cond, cl = vertical_card("挖掘条件", self)
+        fr = QHBoxLayout()
+        fr.setSpacing(8)
+        _pl = QLabel("平台")
+        _pl.setObjectName("Caption")
+        fr.addWidget(_pl)
+        self.platform = QComboBox()
+        fill_platform_box(self.platform)
         # ★ 下拉显示中文、真值挂 itemData（见 _base.fill_platform_box 的说明）
-        r1.addWidget(self.platform)
-        r1.addWidget(QLabel("关键词(逗号分隔)："))
+        fr.addWidget(self.platform)
+        fr.addStretch()
+        cl.addLayout(fr)
+        kw_row = QHBoxLayout()
+        kw_row.setSpacing(8)
+        _kl = QLabel("关键词")
+        _kl.setObjectName("Caption")
+        kw_row.addWidget(_kl)
         self.keywords = QLineEdit("美妆,穿搭,减肥")
-        r1.addWidget(self.keywords, 1)
-        b_mine = QPushButton("开始挖掘"); b_mine.setObjectName("Primary")
-        connect_guarded(b_mine.clicked, lambda *_: self._mine(), on_error=lambda msg: self.status.setText(msg), label="mine")
-        r1.addWidget(b_mine)
-        top_l.addLayout(r1)
-        r2 = QHBoxLayout()
-        self.export_btn = QPushButton("导出Excel"); self.export_btn.setEnabled(False)
-        connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self.status.setText(msg), label="export")
-        b_copy = QPushButton("复制链接")
-        b_copy.setToolTip("复制选中作品链接到剪贴板（可多条）")
-        connect_guarded(b_copy.clicked, lambda *_: self._copy_links(),
-                        on_error=lambda msg: self.status.setText(msg), label="复制链接")
-        b_watch = QPushButton("作者加入监控")
-        b_watch.setToolTip("把选中作品的作者链接加入「复盘监控」")
-        connect_guarded(b_watch.clicked, lambda *_: self._watch_authors(),
-                        on_error=lambda msg: self.status.setText(msg), label="作者加入监控")
+        self.keywords.setPlaceholderText("多个关键词用逗号分隔")
+        kw_row.addWidget(self.keywords, 1)
+        cl.addLayout(kw_row)
+        act = QHBoxLayout()
+        act.setSpacing(8)
+        b_mine = QPushButton("开始挖掘")
+        b_mine.setObjectName("Primary")
+        connect_guarded(b_mine.clicked, lambda *_: self._mine(),
+                        on_error=lambda msg: self.status.setText(msg), label="mine")
+        act.addWidget(b_mine)
+        self.export_btn = QPushButton("导出Excel")
+        self.export_btn.setEnabled(False)
+        connect_guarded(self.export_btn.clicked, lambda *_: self._export(),
+                        on_error=lambda msg: self.status.setText(msg), label="export")
+        act.addWidget(self.export_btn)
+        act.addStretch()
+        cl.addLayout(act)
+        self.progress = FlowProgressBar()
+        self.progress.setValue(0)
+        cl.addWidget(self.progress)
+        cl.addWidget(notice_label(
+            "筛的是「粉丝不多但点赞很高」的作品：这种选题最容易被同量级账号复制。",
+            "info"))
+        cl.addStretch(1)
+
+        ov, ol = vertical_card("这批结果", self)
+        self.ov_bars = TopBars()
+        self.ov_bars.setMinimumHeight(150)
+        ol.addWidget(self.ov_bars)
+        ov_hint = QLabel("条形榜按点赞排出前 5 条；完整明细在下面的结果表里。")
+        ov_hint.setObjectName("Caption")
+        ov_hint.setWordWrap(True)
+        ol.addWidget(ov_hint)
+        ol.addStretch(1)
+
+        root.addWidget(TwoColumn([(cond, 0, 0, 1), (ov, 0, 1, 1)]))
+
+        # ---- 爆款结果表 -----------------------------------------------
+        top, top_l = vertical_card("爆款结果", self)
+        for text, tip, slot, label in (
+            ("写同款文案", "把选中作品的链接带到「文案仿写」，直接扒口播稿再仿写",
+             self._to_script, "to script"),
+            ("复制链接", "复制选中作品链接到剪贴板（可多条）",
+             self._copy_links, "复制链接"),
+            ("作者加入监控", "把选中作品的作者链接加入「复盘监控」",
+             self._watch_authors, "作者加入监控"),
+        ):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            connect_guarded(b.clicked, lambda *_, _s=slot: _s(),
+                            on_error=lambda msg: self.status.setText(msg), label=label)
+            top.add_head(b)
+            if text == "写同款文案":
+                self.script_btn = b
         # 清空爆款结果：破坏性动作，样式弱化 + 二次确认
         self.clear_post_btn = danger_button("清空结果")
         self.clear_post_btn.setEnabled(False)
         self.clear_post_btn.setToolTip("清空下方爆款挖掘结果表格")
-        connect_guarded(self.clear_post_btn.clicked, lambda *_: self._clear_posts(), on_error=lambda msg: self.status.setText(msg), label="clear posts")
-        self.script_btn = QPushButton("写同款文案")
-        self.script_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.script_btn.setToolTip("把选中作品的链接带到「文案仿写」，直接扒口播稿再仿写")
-        connect_guarded(self.script_btn.clicked, lambda *_: self._to_script(), on_error=lambda msg: self.status.setText(msg), label="to script")
-        r2.addWidget(self.export_btn); r2.addWidget(b_copy); r2.addWidget(b_watch)
-        r2.addWidget(self.script_btn)
-        r2.addWidget(self.clear_post_btn)
-        r2.addStretch()
-        top_l.addLayout(r2)
-
-        # 结果概览：表格要逐行比数字，条形榜扫一眼就知道谁最猛
-        self.ov_count = StatCard("挖到", "—", "条以小博大作品")
-        self.ov_ratio = StatCard("最猛爆粉比", "—", "点赞 ÷ 粉丝，越高越以小博大")
-        self.ov_digg = StatCard("平均点赞", "—", "这批作品的中位水平")
-        top_l.addLayout(stat_row([self.ov_count, self.ov_ratio, self.ov_digg]))
-        self.ov_bars = TopBars()
-        top_l.addWidget(self.ov_bars)
+        connect_guarded(self.clear_post_btn.clicked, lambda *_: self._clear_posts(),
+                        on_error=lambda msg: self.status.setText(msg), label="clear posts")
+        top.add_head(self.clear_post_btn)
 
         cols = list(RANKED_POST_COLUMNS)
         self.post_table = QTableWidget(0, len(cols))
         self.post_table.setHorizontalHeaderLabels(cols)
-        self.post_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.post_table.horizontalHeader().setStretchLastSection(True)
-        top_l.addWidget(self.post_table, 1)
+        self.post_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
+        self.post_table.horizontalHeader().setSectionResizeMode(
+            _C_TITLE, QHeaderView.ResizeMode.Stretch)
+        self.post_table.setMinimumHeight(240)
+        top_l.addWidget(self.post_table)
         root.addWidget(top, 1)
 
-        # 评论痛点
-        # ★ v1.14.4：进度条与状态放在两块结果卡之间 —— 原来排在评论表之后，
-        #   两张大表撑起来后进度条几乎贴着视口底部，看不到。
-        self.progress = FlowProgressBar(); self.progress.setValue(0)
-        root.addWidget(self.progress)
-        self.status = StatusLine("就绪")
+        # ---- 评论痛点 -------------------------------------------------
+        # ★ 2026-12-01：默认空文本 —— 「就绪」在页脚是一句没有信息量的噪声
+        self.status = StatusLine("")
         root.addWidget(self.status)
 
-        cm, cm_l = vertical_card("评论区痛点挖掘（用户在问什么、骂什么、想要什么 = 免费选题库）", self)
+        cm, cm_l = vertical_card("评论区痛点挖掘", self)
+        cm.set_hint("用户在问什么、骂什么、想要什么 = 免费选题库")
         r3 = QHBoxLayout()
-        r3.addWidget(QLabel("作品链接/ID（每行一个）："))
+        r3.setSpacing(8)
         self.post_ids = _MiniText()
-        self.post_ids.setMaximumHeight(60)
+        self.post_ids.setMaximumHeight(58)
+        self.post_ids.setPlaceholderText("作品链接 / ID，每行一个")
         r3.addWidget(self.post_ids, 1)
-        b_cmt = QPushButton("挖掘评论"); b_cmt.setObjectName("Primary")
-        connect_guarded(b_cmt.clicked, lambda *_: self._mine_comments(), on_error=lambda msg: self.status.setText(msg), label="mine comments")
-        self.cmt_export = QPushButton("导出评论"); self.cmt_export.setEnabled(False)
+        b_cmt = QPushButton("挖掘评论")
+        b_cmt.setObjectName("Primary")
+        connect_guarded(b_cmt.clicked, lambda *_: self._mine_comments(),
+                        on_error=lambda msg: self.status.setText(msg), label="mine comments")
+        r3.addWidget(b_cmt)
+        self.cmt_export = QPushButton("导出评论")
+        self.cmt_export.setEnabled(False)
+        connect_guarded(self.cmt_export.clicked, lambda *_: self._export_comments(),
+                        on_error=lambda msg: self.status.setText(msg), label="export comments")
+        r3.addWidget(self.cmt_export)
         self.clear_cmt_btn = danger_button("清空评论")
         self.clear_cmt_btn.setEnabled(False)
         self.clear_cmt_btn.setToolTip("清空下方评论洞察结果表格")
-        connect_guarded(self.clear_cmt_btn.clicked, lambda *_: self._clear_comments(), on_error=lambda msg: self.status.setText(msg), label="clear comments")
-        r3.addWidget(b_cmt); r3.addWidget(self.cmt_export)
+        connect_guarded(self.clear_cmt_btn.clicked, lambda *_: self._clear_comments(),
+                        on_error=lambda msg: self.status.setText(msg), label="clear comments")
         r3.addWidget(self.clear_cmt_btn)
         cm_l.addLayout(r3)
         ccols = list(COMMENT_EXPORT_COLUMNS)
         self.cmt_table = QTableWidget(0, len(ccols))
         self.cmt_table.setHorizontalHeaderLabels(ccols)
-        self.cmt_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.cmt_table.horizontalHeader().setStretchLastSection(True)
-        cm_l.addWidget(self.cmt_table, 1)
+        self.cmt_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
+        self.cmt_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch)
+        self.cmt_table.setMinimumHeight(200)
+        cm_l.addWidget(self.cmt_table)
         root.addWidget(cm, 1)
 
         self.log = log_panel()
-        root.addWidget(self.log, 1)
+        self.log.setFixedHeight(84)
+        root.addWidget(self.log)
         self._sync_actions()
         self._update_overview()
         # 未连接服务时，进入页面就常驻提示，不必等用户点了"开始挖掘"才知道。
@@ -146,9 +213,11 @@ class TopicPage(QWidget):
 
     def _sync_actions(self):
         """结果为空时禁用对应的「清空」按钮，避免无效点击。"""
-        self.clear_post_btn.setEnabled(self.post_table.rowCount() > 0)
-        self.clear_cmt_btn.setEnabled(self.cmt_table.rowCount() > 0)
-        self.script_btn.setEnabled(self.post_table.rowCount() > 0)
+        has_posts = self.post_table.rowCount() > 0
+        has_cmt = self.cmt_table.rowCount() > 0
+        self.clear_post_btn.setEnabled(has_posts)
+        self.clear_cmt_btn.setEnabled(has_cmt)
+        self.script_btn.setEnabled(has_posts)
 
     # --------------------------------------------------- 爆款挖掘
     def _mine(self):
@@ -190,6 +259,7 @@ class TopicPage(QWidget):
         self.post_table.setRowCount(0)          # 清掉可能残留的旧结果
         self.export_btn.setEnabled(False)
         self._sync_actions()
+        self._update_overview()
         title, hint = connection_diagnosis()
         self.status.setText(f"⚠ {title}，未做任何挖掘")
         self.status.mark("error")
@@ -233,9 +303,9 @@ class TopicPage(QWidget):
         """
         t = table if table is not None else self.post_table
         if t.rowCount() == 0:
-            self.ov_count.set_value("—", "还没跑，先点「开始挖掘」")
-            self.ov_ratio.set_value("—", "")
-            self.ov_digg.set_value("—", "")
+            self.k_posts.set_value("—", "条")
+            self.k_ratio.set_value("—")
+            self.k_avg.set_value("—")
             self.ov_bars.clear()
             return
 
@@ -251,11 +321,9 @@ class TopicPage(QWidget):
         diggs = [d for _t, d, _x in rows if d > 0]
         ratios = [x for _t, _d, x in rows if x > 0]
 
-        self.ov_count.set_value(f"{len(rows)}", "条以小博大作品", "ok")
-        self.ov_ratio.set_value(f"{max(ratios):.1f}" if ratios else "—",
-                                "点赞 ÷ 粉丝，越高越以小博大")
-        self.ov_digg.set_value(_fmt_num(sum(diggs) / len(diggs)) if diggs else "—",
-                               "这批作品的平均点赞")
+        self.k_posts.set_value(f"{len(rows)}", "条")
+        self.k_ratio.set_value(f"{max(ratios):.1f}" if ratios else "—")
+        self.k_avg.set_value(_fmt_num(sum(diggs) / len(diggs)) if diggs else "—")
 
         top = sorted(rows, key=lambda kv: kv[1], reverse=True)[:5]
         self.ov_bars.set_items([(t, d, _fmt_num(d)) for t, d, _x in top], "点赞")
@@ -341,8 +409,9 @@ class TopicPage(QWidget):
         self.status.setText(msg)
 
     def apply_theme(self, mode: str):
-        """主题切换：概览区的自绘组件要跟着换色。"""
-        for c in (self.ov_count, self.ov_ratio, self.ov_digg):
+        """主题切换：KPI 卡与条形榜都是自绘的，要跟着换色。"""
+        self._mode = mode
+        for c in getattr(self, "_kpis", []):
             c.apply_theme(mode)
         self.ov_bars.apply_theme(mode)
 
@@ -388,6 +457,29 @@ class TopicPage(QWidget):
             self.status.setText(f"导出失败：{e}")
 
     # --------------------------------------------------- 评论挖掘
+    def _export_comments(self):
+        """把评论洞察表导出为 Excel。"""
+        if self.cmt_table.rowCount() == 0:
+            self.status.setText("暂无评论洞察可导出")
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(self, "导出评论洞察",
+                                              "评论洞察.xlsx", "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            import openpyxl
+            wb = openpyxl.Workbook(); ws = wb.active
+            cols = list(COMMENT_EXPORT_COLUMNS)
+            ws.append(cols)
+            for r in range(self.cmt_table.rowCount()):
+                ws.append([self.cmt_table.item(r, c).text() if self.cmt_table.item(r, c) else ""
+                           for c in range(len(cols))])
+            wb.save(path)
+            self.status.setText(f"已导出：{path}")
+        except Exception as e:  # noqa: BLE001
+            self.status.setText(f"导出失败：{e}")
+
     def _mine_comments(self):
         # ★ 付费闸门放在最前面（v1.21.0）：评论区痛点挖掘同样走采集接口
         if not require_feature(self, "analyze", "评论区痛点挖掘"):
@@ -429,6 +521,7 @@ class TopicPage(QWidget):
         self._sync_actions()
         self.status.mark("idle")
         self.status.setText(f"评论分析完成：{len(rows)} 条洞察")
+        self.k_cmt.set_value(len(rows), "条")
         if rows:
             self.cmt_export.setEnabled(True)
 
@@ -448,6 +541,7 @@ class TopicPage(QWidget):
             return
         self.cmt_table.setRowCount(0)
         self.cmt_export.setEnabled(False)
+        self.k_cmt.set_value("—")
         self._sync_actions()
         self.status.setText(f"已清空 {n} 条评论洞察")
 

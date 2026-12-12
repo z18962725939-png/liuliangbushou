@@ -35,10 +35,13 @@ class CollectPage(QWidget):
     # ---------------------------------------------------------------- UI
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 24, 24, 24)
-        root.setSpacing(14)
-        root.addWidget(page_title("数据采集"))
-        root.addWidget(guide_banner("数据采集", self))
+        # ★ 2026-12-01：对齐设计稿 .view 的留白（左右 28 / 上 22），卡间距 16。
+        root.setContentsMargins(28, 22, 28, 28)
+        root.setSpacing(16)
+        # ★ 2026-12-01：页头一行到底 —— 标题/说明左侧，「使用提示」右上角。
+        self._head = page_title("数据采集")
+        self._head.add_action(guide_banner("数据采集", self))
+        root.addWidget(self._head)
 
         # 顶部：三级联动 + 接口说明
         top, top_l = vertical_card("接口选择", self)
@@ -85,7 +88,8 @@ class CollectPage(QWidget):
         #   表格撑高后它们会被顶出视口，客户点完「开始采集」看不到进度。
         self.progress = FlowProgressBar(); self.progress.setValue(0)
         root.addWidget(self.progress)
-        self.status = StatusLine("就绪")
+        # ★ 2026-12-01：默认空文本 —— 「就绪」在页脚是一句没有信息量的噪声
+        self.status = StatusLine("")
         root.addWidget(self.status)
 
         # 结果区

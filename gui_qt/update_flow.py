@@ -111,6 +111,9 @@ class UpdateDialog(QDialog):
         self._install_path = ""
 
         self.setWindowTitle(f"发现新版本 v{info.version}")
+        # ★ 2026-12-07：复用全局次级窗口底色。此前这个弹窗没挂 objectName，
+        #   Windows 深色模式下拿到的是深底，而标题写死深灰，客户看不清。
+        self.setObjectName("SubWindow")
         self.setModal(False)
         self.setMinimumWidth(520)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
@@ -120,18 +123,21 @@ class UpdateDialog(QDialog):
         root.setSpacing(12)
 
         title = QLabel(f"发现新版本：v{info.version}")
-        title.setStyleSheet("font-size:17px;font-weight:700;color:#111827;")
+        # ★ 2026-12-07：原来写死 #111827（浅色主题的深灰字），深色皮肤下就是
+        #   深底深字，客户看不清。字号字重保留，颜色交给 QSS 继承。
+        title.setStyleSheet("font-size:17px;font-weight:700;")
         root.addWidget(title)
 
         sub = QLabel(f"当前版本：v{branding.APP_VERSION}"
                      + (f"　·　发布于 {info.published}" if info.published else "")
                      + f"　·　安装包 {info.size_text()}")
-        sub.setStyleSheet("color:#6B7280;font-size:12px;")
+        sub.setObjectName("Caption")
         root.addWidget(sub)
 
         if info.mandatory:
             warn = QLabel("本次为重要更新，建议立即升级后再继续使用。")
-            warn.setStyleSheet("color:#B91C1C;font-size:12px;font-weight:600;")
+            from .theme import STAGE_FAIL
+            warn.setStyleSheet(f"color:{STAGE_FAIL};font-size:12px;font-weight:600;")
             root.addWidget(warn)
 
         root.addWidget(QLabel("更新内容："))
@@ -149,7 +155,7 @@ class UpdateDialog(QDialog):
         root.addWidget(self._bar)
 
         self._status = QLabel("")
-        self._status.setStyleSheet("color:#1565c0;font-size:12px;")
+        self._status.setObjectName("Caption")
         self._status.setVisible(False)
         self._status.setWordWrap(True)
         root.addWidget(self._status)
@@ -182,7 +188,7 @@ class UpdateDialog(QDialog):
         self._bar.setVisible(True)
         self._bar.setValue(0)
         self._status.setVisible(True)
-        self._status.setStyleSheet("color:#1565c0;font-size:12px;")
+        self._status.setObjectName("Caption")
         self._status.setText("正在准备下载…")
 
         w = _DownloadWorker(self.info)
