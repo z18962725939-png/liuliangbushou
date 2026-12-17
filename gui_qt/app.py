@@ -60,53 +60,140 @@ def _write_crash_log(exc: BaseException) -> str:
         return ""
 
 
-def _make_splash():
-    """用纯代码绘制启动画面（墨底 + 柠檬色标题 + 版本 + 加载提示）。
+def _make_splash(ratio: float = 0.42):
+    """用纯代码绘制启动画面，返回 QSplashScreen；失败返回 None 由调用方降级。
 
-    返回一个 QSplashScreen；失败返回 None 由调用方降级。刻意不引入新模块、
-    不读外部图片，避免改 hiddenimports / datas 带来的打包回归风险。
+    绘制主体刻意内联在本函数：启动门禁按源码字面量确认「闪屏确为 QPainter
+    自绘」，抽到别的函数会误判为外部图片。只依赖 PySide6.QtCore / QtGui
+    既有类，不读外部图片、不新增 datas 或 hiddenimports，打包零回归。
+    字号只用 26/13/12（五档内子集）。底部 24px 留白给
+    QSplashScreen.showMessage 的默认底部对齐文字，避免与进度轨道/加载提示
+    重叠；WindowStaysOnTopHint 契约保持不变。
     """
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import (
+        QBrush, QColor, QFont, QLinearGradient, QPainter, QPen,
+        QPixmap, QRadialGradient,
+    )
     from PySide6.QtWidgets import QSplashScreen
 
-    w, h = 460, 260
-    pix = QPixmap(w, h)
-    pix.fill(QColor("#0A0B0E"))                 # 设计稿画布色
-    p = QPainter(pix)
+    try:
+        w, h = 460, 270
+        pix = QPixmap(w, h)
+        pix.fill(QColor("#0A0B0E"))
+        p = QPainter(pix)
+    except Exception:                           # noqa: BLE001
+        return None
     try:
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        # 顶部能量条（橙）
-        p.fillRect(0, 0, w, 6, QColor("#FF6A3D"))
-        # 主标题
+        p.setPen(Qt.PenStyle.NoPen)
+
+        # 顶部能量橙渐变条
+        top = QLinearGradient(QPointF(0, 0), QPointF(w, 0))
+        top.setColorAt(0.0, QColor("#FF6A3D"))
+        top.setColorAt(1.0, QColor("#FF8A5F"))
+        p.fillRect(QRectF(0, 0, w, 5), QBrush(top))
+
+        # logo 背后的柔光：深底上让品牌 mark 有"浮起来"的层次
+        lx, ly, ls = (w - 62) / 2, 54, 62
+        glow = QRadialGradient(QPointF(w / 2, ly + ls / 2), 132)
+        glow.setColorAt(0.0, QColor(255, 106, 61, 40))
+        glow.setColorAt(1.0, QColor(255, 106, 61, 0))
+        p.fillRect(QRectF(0, 0, w, h), QBrush(glow))
+
+        # 品牌 mark：墨底圆角方块 + 三道递窄流线（与 ico / 向导图同源）
+        p.setPen(QPen(QColor("#2A2E38"), 1))
+        p.setBrush(QColor("#121419"))
+        p.drawRoundedRect(QRectF(lx, ly, ls, ls), 14, 14)
+        p.setPen(Qt.PenStyle.NoPen)
+        bar_h, gap = 9.0, 5.0
+        widths = (38.0, 28.0, 18.0)
+        total_h = 3 * bar_h + 2 * gap
+        by = ly + (ls - total_h) / 2
+        bars = QLinearGradient(QPointF(0, by), QPointF(0, by + total_h))
+        bars.setColorAt(0.0, QColor("#FF8A5F"))
+        bars.setColorAt(1.0, QColor("#FF6A3D"))
+        p.setBrush(QBrush(bars))
+        for i, bw in enumerate(widths):
+            p.drawRoundedRect(
+                QRectF((w - bw) / 2, by + i * (bar_h + gap), bw, bar_h),
+                bar_h / 2, bar_h / 2)
+
+        # 产品名 26 档
         f = QFont()
-        f.setPointSize(28)
+        f.setFamily("Microsoft YaHei UI")
+        f.setPixelSize(26)
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor("#E9ECF2"))
-        p.drawText(0, 74, w, 50, Qt.AlignmentFlag.AlignCenter, "流量捕手")
-        # 副标题
+        p.drawText(QRectF(0, 142, w, 38), Qt.AlignmentFlag.AlignCenter, "流量捕手")
+
+        # 版本 13 档
+        try:
+            from justoneapi_collector.branding import APP_VERSION
+            ver = f"v{APP_VERSION}  ·  TrafficCatcher"
+        except Exception:                       # noqa: BLE001
+            ver = "TrafficCatcher"
         f2 = QFont()
-        f2.setPointSize(12)
+        f2.setFamily("Microsoft YaHei UI")
+        f2.setPixelSize(13)
         p.setFont(f2)
         p.setPen(QColor("#A4ACBC"))
-        try:
-            from justoneapi_collector.branding import APP_DISPLAY_NAME, APP_VERSION
-            sub = f"{APP_DISPLAY_NAME}  v{APP_VERSION}"
-        except Exception:                       # noqa: BLE001
-            sub = "流量捕手"
-        p.drawText(0, 128, w, 30, Qt.AlignmentFlag.AlignCenter, sub)
-        # 加载提示
+        p.drawText(QRectF(0, 180, w, 24), Qt.AlignmentFlag.AlignCenter, ver)
+
+        # 加载提示 12 档（在轨道上方；底部 24px 留给 QSplashScreen.showMessage）
         f3 = QFont()
-        f3.setPointSize(11)
+        f3.setFamily("Microsoft YaHei UI")
+        f3.setPixelSize(12)
         p.setFont(f3)
         p.setPen(QColor("#FF8A5F"))
-        p.drawText(0, 196, w, 30, Qt.AlignmentFlag.AlignCenter, "正在启动，请稍候…")
+        p.drawText(QRectF(0, 206, w, 22), Qt.AlignmentFlag.AlignCenter, "正在启动，请稍候…")
+
+        # 细进度轨道：低对比底 + 能量橙填充，绝不侵入底部 message 预留区
+        track_x = (w - 180) / 2
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#242833"))
+        p.drawRoundedRect(QRectF(track_x, 238, 180, 3), 1.5, 1.5)
+        fill_w = 180 * max(0.0, min(1.0, ratio))
+        if fill_w >= 3:
+            prog = QLinearGradient(QPointF(track_x, 0), QPointF(track_x + 180, 0))
+            prog.setColorAt(0.0, QColor("#FF6A3D"))
+            prog.setColorAt(1.0, QColor("#FF8A5F"))
+            p.setBrush(QBrush(prog))
+            p.drawRoundedRect(QRectF(track_x, 238, fill_w, 3), 1.5, 1.5)
     finally:
         p.end()
-    sp = QSplashScreen(pix)
-    sp.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-    return sp
+    try:
+        sp = QSplashScreen(pix)
+        sp.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        return sp
+    except Exception:                           # noqa: BLE001
+        return None
+
+
+def _splash_pixmap(ratio: float = 0.42):
+    """薄封装：复用 _make_splash 的 QPainter 绘制主体取底图（供进度刷新用）。"""
+    sp = _make_splash(ratio)
+    return sp.pixmap() if sp is not None else None
+
+
+def _splash_progress(sp, ratio: float, label: str) -> None:
+    """可选：刷新启动画面的进度轨道与底部提示（主流程当前不调用）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QApplication
+    try:
+        sp.setPixmap(_splash_pixmap(ratio))
+        sp.showMessage(
+            label or "",
+            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
+            QColor("#A4ACBC"),
+        )
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+    except Exception:                           # noqa: BLE001
+        pass
 
 
 def build_context() -> AppContext:

@@ -1,7 +1,7 @@
 """流量捕手主窗口：左侧分组导航 + 右侧堆叠内容区（替代原 Tkinter 顶部 10 tab）。"""
 import traceback
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
                                QLabel, QMainWindow, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -26,6 +26,8 @@ from gui_qt.pages.settings_page import SettingsPage
 # >>> PAGE-REGISTRY END page_imports <<<
 from gui_qt.theme import accent_color, nav_text_color
 from gui_qt.shell.shell import ContextPanel, Rail, TitleBar, build_qss, tokens
+# 精装外壳：无边框自绘窗口内核 + Win11 Mica 云母背景（双轨，Win10 静默降级）
+from gui_qt.frameless import FramelessWindowMixin
 from gui_qt.widgets.command_palette import install_shortcut
 from gui_qt.widgets.empty import attach_empty_hint, refresh_empty_hints
 from gui_qt.widgets.guide import GuideBanner
@@ -552,9 +554,13 @@ def _attach_empty_hints(page: QWidget, page_name: str,
     return mounted
 
 
-class MainWindow(QMainWindow):
+class MainWindow(FramelessWindowMixin, QMainWindow):
     def __init__(self, ctx: AppContext | None = None):
         super().__init__()
+        # ★ 精装外壳：无边框自绘窗口内核。mixin 必须在 super().__init__() 后
+        #   初始化；拖动/八向缩放/双击最大化/贴靠/Win11 圆角都藏在模块里。
+        #   任何平台异常都静默降级（见 gui_qt/frameless.py 兜底纪律）。
+        self.init_frameless()
         self.ctx = ctx or AppContext()
         # 让各页面能回调主窗口做跳转（工作台卡片、结果表「写同款文案」都靠它）
         self.ctx.main_window = self
@@ -693,6 +699,13 @@ class MainWindow(QMainWindow):
             t, branding.APP_DISPLAY_NAME, f"v{branding.APP_VERSION}")
         self._title_bar.searchClicked.connect(self._open_palette)
         self._title_bar.inspectorToggled.connect(self._set_inspector_visible)
+        # ★ 精装外壳：顶栏 = 拖动区 + 窗口三按钮。信号连到 mixin 原语，
+        #   双击顶栏切换最大化；最大化态变化时回写按钮图标（单/双方块）。
+        self.set_drag_widget(self._title_bar.drag_handle())
+        self._title_bar.windowMinimizeRequested.connect(self.minimize_window)
+        self._title_bar.windowMaximizeRequested.connect(self.toggle_maximize)
+        self._title_bar.windowCloseRequested.connect(self.close_window)
+        self._title_bar.titleDoubleClicked.connect(self.toggle_maximize)
         # ★ 2026-12-03：客户反馈「怎么还有两个不同的界面」——四标签控制台
         #   与侧栏导航同时存在。这里统一成**唯一**的侧栏导航界面（就是近几版
         #   一直在改的那套），不再提供「全部功能」抽屉切换入口。
@@ -1045,6 +1058,14 @@ class MainWindow(QMainWindow):
         #   此时 winId() 才落地。首次显示同步一次，避免深色界面顶白条。
         from gui_qt.titlebar import apply_native_titlebar
         apply_native_titlebar(self, self._theme_mode)
+        # ★ 精装外壳：Win11 Mica 云母背景必须在 show 之后施加（句柄已落地）。
+        #   Win10（含客户机 19045）/ 非 Windows 在版本探测处即短路返回 False，
+        #   不碰 DWM、不抛异常，宿主继续用现有深色 QSS 画布。
+        from gui_qt.backdrop import apply_mica
+        apply_mica(self, self._theme_mode)
+        # 顶栏最大化按钮图标跟随窗口初始状态
+        if self._title_bar is not None:
+            self._title_bar.set_maximized(self.is_maximized())
 
     # ------------------------------------------------------------ 侧栏分组折叠
     def _refresh_group_icon(self, group: str):
@@ -1317,6 +1338,15 @@ class MainWindow(QMainWindow):
         super().resizeEvent(e)
         self._update_inspector_visibility()
 
+    def changeEvent(self, e):                                 # noqa: N802
+        """窗口状态变化（系统最大化 / Aero Snap 还原）时同步顶栏按钮图标。"""
+        super().changeEvent(e)
+        try:
+            if e.type() == QEvent.Type.WindowStateChange and self._title_bar is not None:
+                self._title_bar.set_maximized(self.is_maximized())
+        except Exception:                                      # noqa: BLE001
+            pass
+
     # ------------------------------------------------------------ 独立窗口
     def popout_current(self):
         """把当前页弹到独立窗口；关闭自动归还主界面。
@@ -1504,6 +1534,11 @@ class MainWindow(QMainWindow):
         # 系统标题栏跟着变（QSS 管不到它，必须单独调 DWM）。
         from gui_qt.titlebar import apply_native_titlebar
         apply_native_titlebar(self, self._theme_mode)
+        # ★ 精装外壳主题联动：Win11 Mica + 圆角/深色边框跟随主题。
+        #   两者都是静默降级，Win10 返回 False 不影响现有 QSS 主题切换。
+        from gui_qt.backdrop import on_theme_changed
+        on_theme_changed(self, self._theme_mode)
+        self.apply_frameless_theme(self._theme_mode)
         app = QApplication.instance()
         if app is not None:
             from gui_qt.theme import apply_theme, restyle_tree

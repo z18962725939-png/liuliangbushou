@@ -1,5 +1,5 @@
 ﻿#define MyAppName "流量捕手"
-#define MyAppVersion "1.34.0"
+#define MyAppVersion "1.34.1"
 #define MyAppPublisher "流量捕手工作室"
 #define MyAppExeName "流量捕手.exe"
 
@@ -15,6 +15,8 @@ DefaultGroupName=流量捕手
 OutputDir=installer_output
 OutputBaseFilename=流量捕手_Setup_v{#MyAppVersion}
 SetupIconFile=build\app_icon.ico
+WizardImageFile=build\wizard.bmp
+WizardSmallImageFile=build\wizard_small.bmp
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

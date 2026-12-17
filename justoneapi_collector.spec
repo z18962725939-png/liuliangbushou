@@ -201,6 +201,11 @@ hiddenimports = [
     "gui_qt.main_window",
     "gui_qt.theme",
     "gui_qt.icons",
+    # 精装外壳：函数体内延迟 import（showEvent/_toggle_theme），静态分析看不见，
+    # 必须显式登记，否则打包后 Win11 Mica / 自绘标题栏会 ImportError 静默降级。
+    "gui_qt.backdrop",
+    "gui_qt.frameless",
+    "gui_qt.titlebar",
     "gui_qt.pages",
 # >>> PAGE-REGISTRY BEGIN spec_hidden >>>
     "gui_qt.pages.home_page",

@@ -560,36 +560,53 @@ QScrollArea#PageScroll > QWidget > QWidget {
     background: transparent;
 }
 
+/* 暗色滚动条：细轨 + 低对比滑块，悬浮才显形（Spotify 式克制，不抢视觉） */
 QScrollBar:vertical {
-    width: 10px;
-    background: transparent;
+    width: 9px;
+    background: rgba(233, 236, 242, 8);
+    margin: 2px 1px;
 }
 QScrollBar::handle:vertical {
-    background: #303747;
-    border-radius: 5px;
-    min-height: 30px;
+    background: rgba(164, 172, 188, 70);
+    border-radius: 4px;
+    min-height: 28px;
 }
 QScrollBar::handle:vertical:hover {
-    background: #3d4452;
+    background: rgba(233, 236, 242, 150);
+}
+QScrollBar::handle:vertical:pressed {
+    background: rgba(233, 236, 242, 210);
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
+    width: 0px;
 }
 
 QScrollBar:horizontal {
-    height: 10px;
-    background: transparent;
+    height: 9px;
+    background: rgba(233, 236, 242, 8);
+    margin: 1px 2px;
 }
 QScrollBar::handle:horizontal {
-    background: #303747;
-    border-radius: 5px;
-    min-width: 30px;
+    background: rgba(164, 172, 188, 70);
+    border-radius: 4px;
+    min-width: 28px;
 }
 QScrollBar::handle:horizontal:hover {
-    background: #3d4452;
+    background: rgba(233, 236, 242, 150);
+}
+QScrollBar::handle:horizontal:pressed {
+    background: rgba(233, 236, 242, 210);
+}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
 }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0px;
+    height: 0px;
 }
 
 QTabWidget::pane {

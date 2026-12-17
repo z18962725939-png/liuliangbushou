@@ -88,20 +88,83 @@ QTextEdit#v3Log {{
 
 
 class TitleBar(QFrame):
+    """自绘标题栏：品牌 / 面包屑 / Ctrl+K / 详情栏 + 最右三枚窗口按钮。
+
+    深模块：窗口管理原语（minimize / maximize / close）不在这里实现，
+    只发信号；由主窗口集成时用 FramelessWindowMixin 的原语接线。
+    这样本模块不依赖 frameless.py / backdrop.py，模块缺失也能导入。
+    """
     searchClicked = Signal()
     inspectorToggled = Signal(bool)
+    windowMinimizeRequested = Signal()
+    windowMaximizeRequested = Signal()
+    windowCloseRequested = Signal()
+    titleDoubleClicked = Signal()
+
+    class _ChromeButton(QToolButton):
+        """窗口按钮：QPainter 自绘横线 / 方块 / 叉，颜色随主题 token。
+
+        深模块：外部只给 kind（min/max/close）与 color_getter，
+        绘制、hover 底色、最大化态全封在这里；按钮自身不接拖动逻辑，
+        mixin 按 objectName（WinBtn*）做 hit-test 排除。
+        """
+        _NAMES = {"min": "WinBtnMin", "max": "WinBtnMax", "close": "WinBtnClose"}
+        _TIPS = {"min": "最小化", "max": "最大化", "close": "关闭"}
+
+        def __init__(self, kind: str, color_getter, parent=None):
+            super().__init__(parent)
+            self._kind = kind
+            self._color_getter = color_getter
+            self._maximized = False
+            self.setObjectName(self._NAMES[kind])
+            self.setFixedSize(34, 40)
+            self.setText("")
+            self.setToolTip(self._TIPS[kind])
+            self.setCursor(Qt.ArrowCursor)
+
+        def set_maximized(self, on: bool):
+            """切单方块 ↔ 双方块图标，并同步 tooltip（公共可观察状态）。"""
+            self._maximized = bool(on)
+            self.setToolTip("还原" if self._maximized else "最大化")
+            self.update()
+
+        def paintEvent(self, e):
+            # 先让 QSS 画 hover 底色（关闭=红、其余=panel3），再叠自绘图标
+            super().paintEvent(e)
+            from PySide6.QtCore import QPointF, QRectF
+            from PySide6.QtGui import QColor, QPainter, QPen
+
+            t = self._color_getter() or {}
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor(t.get("text", "#E9ECF2")), 1.3)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            if self._kind == "min":
+                p.drawLine(QPointF(cx - 6, cy + 4), QPointF(cx + 6, cy + 4))
+            elif self._kind == "close":
+                p.drawLine(QPointF(cx - 5, cy - 5), QPointF(cx + 5, cy + 5))
+                p.drawLine(QPointF(cx + 5, cy - 5), QPointF(cx - 5, cy + 5))
+            elif self._maximized:
+                p.drawRect(QRectF(cx - 7, cy - 6, 9, 9))
+                p.drawRect(QRectF(cx - 2, cy - 1, 9, 9))
+            else:
+                p.drawRect(QRectF(cx - 6, cy - 6, 12, 12))
+            p.end()
 
     def __init__(self, t: dict, brand: str = "流量捕手", ver: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("v3Title")
-        self.setFixedHeight(40)
+        self.setFixedHeight(44)
         self._t = t
         h = QHBoxLayout(self)
-        h.setContentsMargins(14, 0, 10, 0)
+        h.setContentsMargins(14, 0, 0, 0)  # 右侧 0：窗口按钮贴边
         h.setSpacing(10)
 
         self._mark = QLabel((brand or "捕")[:1])
-        self._mark.setFixedSize(16, 16)
+        self._mark.setFixedSize(20, 20)
         self._mark.setAlignment(Qt.AlignCenter)
         self._brand = QLabel(brand)
         self._ver = QLabel(ver)
@@ -115,10 +178,10 @@ class TitleBar(QFrame):
         h.addWidget(self._crumb)
         h.addStretch(1)
 
-        s = QPushButton("搜索  Ctrl K")
-        s.setObjectName("v3Ghost")
-        s.clicked.connect(self.searchClicked)
-        h.addWidget(s)
+        self._search = QPushButton("搜索  Ctrl K")
+        self._search.setObjectName("v3Ghost")  # 门禁按此 objectName 找它
+        self._search.clicked.connect(self.searchClicked)
+        h.addWidget(self._search)
 
         # 详情栏开关：窄窗口自动收起，客户想看时能手动叫回来
         self._insp = QPushButton("详情栏")
@@ -127,17 +190,69 @@ class TitleBar(QFrame):
         self._insp.setChecked(True)
         self._insp.toggled.connect(self.inspectorToggled)
         h.addWidget(self._insp)
+
+        # 窗口按钮区：最右三枚 34×40，零间距一组，融入顶栏
+        chrome = QWidget()
+        cb = QHBoxLayout(chrome)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.setSpacing(0)
+        self._btn_min = self._ChromeButton("min", self._token)
+        self._btn_max = self._ChromeButton("max", self._token)
+        self._btn_close = self._ChromeButton("close", self._token)
+        self._btn_min.clicked.connect(self.windowMinimizeRequested)
+        self._btn_max.clicked.connect(self.windowMaximizeRequested)
+        self._btn_close.clicked.connect(self.windowCloseRequested)
+        for b in (self._btn_min, self._btn_max, self._btn_close):
+            cb.addWidget(b)
+        chrome.setFixedSize(34 * 3, 40)
+        h.addWidget(chrome)
         self.apply_theme(t)
+
+    def _token(self) -> dict:
+        """给自绘按钮供色的稳定入口（主题切换后自动取到新 token）。"""
+        return self._t
+
+    def drag_handle(self) -> QWidget:
+        """主窗口 set_drag_widget(titlebar.drag_handle()) 用；按钮按名排除。"""
+        return self
+
+    def set_maximized(self, on: bool):
+        """由主窗口在窗口状态变化时调用，切最大化 / 还原图标。"""
+        self._btn_max.set_maximized(bool(on))
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            child = self.childAt(e.position().toPoint())
+            win_names = {self._btn_min.objectName(), self._btn_max.objectName(),
+                         self._btn_close.objectName()}
+            if child is None or child.objectName() not in win_names:
+                self.titleDoubleClicked.emit()
+        super().mouseDoubleClickEvent(e)
 
     def apply_theme(self, t: dict):
         self._t = t
         self._mark.setStyleSheet(
-            f"background:{t['lime']}; color:{t['lime_ink']}; border-radius:5px;"
+            f"background:{t['lime']}; color:{t['lime_ink']}; border-radius:6px;"
             f"font-size:12px; font-weight:800;"
         )
         self._brand.setStyleSheet("font-weight:700; font-size:13px;")
         self._ver.setStyleSheet(f"color:{t['dim']}; font-size:12px;")
         self._crumb.setStyleSheet(f"color:{t['dim']}; font-size:12px;")
+        self._search.setStyleSheet(
+            f"background:transparent; color:{t['muted']};"
+            f"border:1px solid {t['line']}; border-radius:14px;"
+            f"padding:4px 14px; font-size:12px;"
+        )
+        # 关闭=危险色 hover；最小化/最大化=panel3 hover，切主题即时生效
+        for btn, hover in ((self._btn_min, t["panel3"]),
+                           (self._btn_max, t["panel3"]),
+                           (self._btn_close, t["red"])):
+            name = btn.objectName()
+            btn.setStyleSheet(
+                f"QToolButton#{name} {{ background:transparent; border:0; }}"
+                f"QToolButton#{name}:hover {{ background:{hover}; }}"
+            )
+        self.update()
 
     def set_crumb(self, text: str):
         self._crumb.setText(text)
