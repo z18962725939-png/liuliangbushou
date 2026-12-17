@@ -30,6 +30,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -116,7 +117,7 @@ def main() -> int:
     chk("未注册时 titleBar objectName 兜底命中", win.is_drag_area(QPoint(20, 8)) is True)
     named.deleteLater()
 
-    min_btn = QToolButton(win)
+    min_btn = QToolButton(title)   # 生产结构：窗口按钮是 TitleBar 的子控件
     min_btn.setObjectName("WinBtnMin")
     min_btn.setGeometry(10, 4, 24, 24)
     chk("窗口按钮区不判为拖动区（保住按钮点击）",
@@ -282,6 +283,28 @@ print("CHILD_WINDOWS_OK")
     chk("三个 MainWindow del+gc 子进程正常退出",
         child.returncode == 0 and "CHILD_WINDOWS_OK" in child.stdout,
         f"exit={child.returncode} out={child.stdout.strip()[-60:]} err={child.stderr.strip()[-100:]}")
+
+    # 真机 P0 性能回归：2323 个控件量级下 is_drag_area 必须 O(1)。
+    # 旧实现每次 findChildren 全树 + 字符串规范化，实测单次 465.6ms。
+    from gui_qt.pages._base import AppContext  # noqa: E402
+    from gui_qt.main_window import MainWindow  # noqa: E402
+
+    perf_win = MainWindow(AppContext())
+    widget_count = len(perf_win.findChildren(QWidget))
+    t0 = time.perf_counter()
+    perf_win.is_drag_area(QPoint(10, 10))       # 预热缓存；旧实现这里就会 465ms
+    warm_ms = (time.perf_counter() - t0) * 1000
+    if warm_ms >= 50:
+        chk("is_drag_area 100 次 <200ms（O(1) 热路径）", False,
+            f"单次预热 {warm_ms:.1f}ms，疑似全树遍历；控件数={widget_count}")
+    else:
+        t0 = time.perf_counter()
+        for _ in range(100):
+            perf_win.is_drag_area(QPoint(10, 10))
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        chk("is_drag_area 100 次 <200ms（O(1) 热路径）", elapsed_ms < 200.0,
+            f"100 次 {elapsed_ms:.1f}ms，控件数={widget_count}")
+    perf_win.close()
 
     total = len(PASS) + len(FAIL)
     print(f"\nFRAMELESS_TDD_RESULT: {len(PASS)}/{total} passed, {len(FAIL)} failed")

@@ -247,6 +247,9 @@ class FramelessWindowMixin:
         self._fm_resize_origin_geom = QRect()
         self._fm_corner_pending = True
         self._fm_first_show_pending = True   # 只在首次 show 纠正异常最小化态
+        self._fm_hit_dirty = True             # 命中矩形缓存脏标记（惰性重建）
+        self._fm_drag_rects: tuple[QRect, ...] = ()
+        self._fm_button_rects: tuple[QRect, ...] = ()
         # 绝不把窗口自己装成 QApplication 的全局事件过滤器：QApplication 活得
         # 比窗口久，门禁那种「构造多个 MainWindow 后不显式销毁」的场景下，
         # 解释器 teardown 会留下悬空 Python 过滤器 → SIGSEGV（brand 门禁 139）。
@@ -263,6 +266,7 @@ class FramelessWindowMixin:
         悬空指针。标题栏之外的边缘按下由 mixin 的 mouse/nativeEvent 处理。
         """
         self._fm_drag_widget = widget
+        self._fm_hit_dirty = True            # 注册变化 → 矩形缓存失效
         if widget is None:
             return
         try:
@@ -270,44 +274,67 @@ class FramelessWindowMixin:
         except Exception:
             pass
 
-    def _fm_drag_candidates(self) -> list[QWidget]:
-        found: list[QWidget] = []
+    def _fm_ensure_hit_cache(self) -> None:
+        """惰性重建命中矩形（窗口局部坐标），脏标记避免 resize 风暴里反复算。
+
+        生产路径已注册 TitleBar：只扫这一棵小子树（几枚按钮），**不遍历主窗口**
+        2323 个控件；只有未注册时的 objectName 兜底才做一次全树扫描。
+        字符串规范化也不在热路径里。
+        """
+        if not getattr(self, "_fm_hit_dirty", True):
+            return
+        drag_widgets: list[QWidget] = []
         registered = getattr(self, "_fm_drag_widget", None)
         if registered is not None:
-            found.append(registered)
-        try:
-            for child in self.findChildren(QWidget):
-                name = (child.objectName() or "").lower().replace("_", "").replace("-", "")
-                if name in _DRAG_OBJECT_NAMES and child not in found:
-                    found.append(child)
-        except Exception:
-            pass
-        return found
+            drag_widgets.append(registered)
+        else:
+            try:
+                for child in self.findChildren(QWidget):
+                    name = (child.objectName() or "").lower().replace("_", "").replace("-", "")
+                    if name in _DRAG_OBJECT_NAMES:
+                        drag_widgets.append(child)
+            except Exception:
+                pass
+        drag_rects: list[QRect] = []
+        button_rects: list[QRect] = []
+        for widget in drag_widgets:
+            try:
+                drag_rects.append(QRect(widget.mapTo(self, QPoint(0, 0)), widget.size()))
+            except Exception:
+                pass
+            # 只在这棵小子树里找按钮：WinBtn* 与搜索/详情按钮都在此排除。
+            try:
+                buttons = list(widget.findChildren(QAbstractButton))
+                if isinstance(widget, QAbstractButton):
+                    buttons.append(widget)
+                for btn in buttons:
+                    button_rects.append(QRect(btn.mapTo(self, QPoint(0, 0)), btn.size()))
+            except Exception:
+                pass
+        self._fm_drag_rects = tuple(drag_rects)
+        self._fm_button_rects = tuple(button_rects)
+        self._fm_hit_dirty = False
 
     def is_drag_area(self, pos) -> bool:
-        """局部（窗口坐标）点是否落在标题栏拖动区；内容区与窗口按钮一律 False。"""
+        """O(1) 矩形判定：局部点是否落在标题栏拖动区；内容区与按钮 False。
+
+        WM_NCHITTEST / MouseMove 每次都调这里，所以只做缓存矩形的 contains，
+        绝不 findChildren / objectName 字符串处理。
+        """
         point = _as_point(pos)
         if point is None:
             return False
-        window_pos = QPoint(point[0], point[1])
-        # 窗口按钮优先排除：HTCAPTION 会让系统吞掉按钮点击，必须先判。
         try:
-            for child in self.findChildren(QWidget):
-                name = (child.objectName() or "").lower().replace("_", "").replace("-", "")
-                if name in _WINDOW_BUTTON_NAMES or (
-                    isinstance(child, QAbstractButton) and child.parent() in self._fm_drag_candidates()
-                ):
-                    if child.rect().contains(child.mapFrom(self, window_pos)):
-                        return False
+            self._fm_ensure_hit_cache()
         except Exception:
-            pass
-        for widget in self._fm_drag_candidates():
-            try:
-                local = widget.mapFrom(self, window_pos)
-                if widget.rect().contains(local):
-                    return True
-            except Exception:
-                continue
+            return False
+        x, y = point
+        for rect in self._fm_button_rects:       # 按钮优先，保住点击
+            if rect.contains(x, y):
+                return False
+        for rect in self._fm_drag_rects:
+            if rect.contains(x, y):
+                return True
         return False
 
     # ---------- 坐标 / DPI ----------
@@ -518,7 +545,16 @@ class FramelessWindowMixin:
         super().mouseDoubleClickEvent(event)
 
     def eventFilter(self, obj, event):
-        """应用级过滤器：子控件按下、边缘按下都能拦到；非本窗口一律放行。"""
+        """标题栏 widget 上的局部过滤器；非本窗口一律放行（绝不挂 QApplication）。"""
+        try:
+            # 标题栏自身几何/子按钮变化 → 命中矩形缓存失效（只置 bool）。
+            watched = getattr(self, "_fm_drag_widget", None)
+            if obj is watched and event.type() in (
+                QEvent.Resize, QEvent.ChildAdded, QEvent.ChildRemoved
+            ):
+                self._fm_hit_dirty = True
+        except Exception:
+            pass
         try:
             if isinstance(obj, QWidget) and obj.window() is self and event.type() in _MOUSE_EVENT_TYPES:
                 local = self._fm_to_window_pos(obj, event)
@@ -542,6 +578,23 @@ class FramelessWindowMixin:
         except Exception:
             pass
         return super().eventFilter(obj, event)
+
+    def childEvent(self, event) -> None:
+        """窗口直接子控件增删（如运行时加按钮）只置脏标记，不遍历。"""
+        super().childEvent(event)
+        try:
+            if event.type() in (QEvent.ChildAdded, QEvent.ChildRemoved):
+                self._fm_hit_dirty = True
+        except Exception:
+            pass
+
+    def resizeEvent(self, event) -> None:
+        """窗口缩放只置脏标记，真正重建留给下一次命中判定（惰性、抗 resize 风暴）。"""
+        super().resizeEvent(event)
+        try:
+            self._fm_hit_dirty = True
+        except Exception:
+            pass
 
     def nativeEvent(self, eventType, message):
         """Windows：WM_NCHITTEST 交给系统，八向缩放 + 贴靠 + 拖动全原生。"""
