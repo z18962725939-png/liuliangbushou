@@ -46,6 +46,7 @@ import gui_qt.frameless as frameless_module  # noqa: E402
 from gui_qt.frameless import (  # noqa: E402
     FramelessWindowMixin,
     _edge_from_pos,
+    _taskbar_exstyle,
 )
 
 PASS: list[str] = []
@@ -80,6 +81,22 @@ def main() -> int:
     chk("init_frameless 后含 FramelessWindowHint", bool(flags & Qt.FramelessWindowHint))
     chk("init_frameless 保留 WindowSystemMenuHint", bool(flags & Qt.WindowSystemMenuHint))
     chk("init_frameless 保留 WindowMinMaxButtonsHint", bool(flags & Qt.WindowMinMaxButtonsHint))
+
+    # 真机 P0：主窗口类型位 + 首次 show 不允许停在最小化态。
+    chk("init_frameless 钉死 Qt.Window 主窗口语义",
+        (win.windowFlags() & Qt.WindowType_Mask) == Qt.Window,
+        f"type={int(win.windowFlags() & Qt.WindowType_Mask)}")
+    chk("_taskbar_exstyle: 空样式补 APPWINDOW", _taskbar_exstyle(0) == 0x00040000)
+    chk("_taskbar_exstyle: 清除 TOOLWINDOW", _taskbar_exstyle(0x00000080) == 0x00040000)
+    chk("_taskbar_exstyle: 保留其它位", _taskbar_exstyle(0x00000100) == 0x00040100)
+
+    restore = FramelessMain()
+    restore.init_frameless()
+    restore.showMinimized()                 # 复刻真机首屏异常最小化
+    restore.show()
+    app.processEvents()
+    chk("首次 show 从异常最小化恢复为正常态", restore.isMinimized() is False)
+    restore.close()
 
     # seam 3：拖动区域判定（标题栏区 True，内容区 False）。
     title = QWidget(win)
@@ -140,6 +157,23 @@ def main() -> int:
     win.show()
     app.processEvents()
     chk("show() 后 winId 有效", int(win.winId()) != 0)
+    if (sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+            and int(win.winId()) > 1):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            get_long = getattr(u32, "GetWindowLongPtrW", None) or u32.GetWindowLongW
+            get_long.restype = ctypes.c_ssize_t
+            get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+            exstyle = int(get_long(wintypes.HWND(int(win.winId())), -20))
+            chk("Windows EXSTYLE 含 APPWINDOW 且无 TOOLWINDOW",
+                bool(exstyle & 0x00040000) and not bool(exstyle & 0x00000080),
+                f"exstyle=0x{exstyle:08X}")
+        except Exception as exc:  # noqa: BLE001
+            chk("Windows EXSTYLE 含 APPWINDOW 且无 TOOLWINDOW", False, repr(exc))
+    else:
+        print("SKIP: 非 Windows / offscreen 伪句柄跳过 EXSTYLE 真机断言（纯函数断言已覆盖位运算）")
 
     # 事件级回退：标题栏按下→移动→松开，真的把窗口挪走（非 Windows 主路径）。
     win.move(200, 200)

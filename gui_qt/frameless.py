@@ -106,6 +106,15 @@ _DRAG_OBJECT_NAMES = frozenset({"titlebar", "dragbar", "v3title"})  # objectName
 # HTCAPTION 会把按钮点击吞掉。名字由 TitleBar(drag_handle) 约定。
 _WINDOW_BUTTON_NAMES = frozenset({"winbtnmin", "winbtnmax", "winbtnclose"})
 _EDGE_MARGIN_PX = 6                          # 逻辑像素；HiDPI 下乘 devicePixelRatioF()
+
+# 任务栏 / 窗口类型（winuser.h）。真机 P0：Frameless 窗口首次 show 时若
+# EXSTYLE=0（无 WS_EX_APPWINDOW，也无 WS_EX_TOOLWINDOW），Win10 会把它当
+# 工具窗处理并带 WS_MINIMIZE 显示 —— 用户看到的就是「双击后卡死」。
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+_GWL_EXSTYLE = -20
+# SetWindowPos：只触发非客户区/样式刷新，不动位置、尺寸、Z 序、激活态。
+_SWP_FRAME_REFRESH = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
 _MOUSE_EVENT_TYPES = frozenset({
     QEvent.MouseButtonPress,
     QEvent.MouseButtonDblClick,
@@ -137,6 +146,18 @@ def _as_size(value) -> tuple[int, int] | None:
         return int(value[0]), int(value[1])
     except Exception:
         return None
+
+
+def _taskbar_exstyle(current: int) -> int:
+    """纯函数：保留原有扩展样式位，置 WS_EX_APPWINDOW、清 WS_EX_TOOLWINDOW。
+
+    独立真值来自 winuser.h：APPWINDOW=0x00040000，TOOLWINDOW=0x00000080。
+    """
+    try:
+        value = int(current)
+    except Exception:
+        value = 0
+    return (value | _WS_EX_APPWINDOW) & ~_WS_EX_TOOLWINDOW
 
 
 def _edge_from_pos(pos, size, margin: float = _EDGE_MARGIN_PX) -> int:
@@ -206,8 +227,11 @@ class FramelessWindowMixin:
         返回是否成功设置标志；任何异常静默 False。
         """
         try:
+            # 显式钉死主窗口类型位：清掉 Tool/Popup/SplashScreen 等类型位，
+            # 防止无边框窗口被系统当成工具窗（EXSTYLE=0 + 首次 show 最小化）。
+            flags = (self.windowFlags() & ~Qt.WindowType_Mask) | Qt.Window
             self.setWindowFlags(
-                self.windowFlags()
+                flags
                 | Qt.FramelessWindowHint
                 | Qt.WindowSystemMenuHint
                 | Qt.WindowMinMaxButtonsHint
@@ -222,6 +246,7 @@ class FramelessWindowMixin:
         self._fm_resize_origin_phys = QPoint(0, 0)
         self._fm_resize_origin_geom = QRect()
         self._fm_corner_pending = True
+        self._fm_first_show_pending = True   # 只在首次 show 纠正异常最小化态
         # 绝不把窗口自己装成 QApplication 的全局事件过滤器：QApplication 活得
         # 比窗口久，门禁那种「构造多个 MainWindow 后不显式销毁」的场景下，
         # 解释器 teardown 会留下悬空 Python 过滤器 → SIGSEGV（brand 门禁 139）。
@@ -570,8 +595,59 @@ class FramelessWindowMixin:
         except Exception:
             return super().nativeEvent(eventType, message)
 
+    def _fm_ensure_taskbar_style(self) -> bool:
+        """Windows：补 WS_EX_APPWINDOW、清 WS_EX_TOOLWINDOW，并读回验证。
+
+        必须在 show 之后调用（此时 winId 才是真实 HWND）。工具窗样式会让
+        窗口不进任务栏、首屏被最小化；DWM 可能随后抹掉 WINDOWEDGE，这里
+        不去争那个位，只保任务栏语义。任何异常静默 False。
+        """
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            hwnd = int(self.winId())
+            if not hwnd:
+                return False
+            user32 = ctypes.windll.user32
+            get_fn = getattr(user32, "GetWindowLongPtrW", None) or user32.GetWindowLongW
+            set_fn = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+            long_ptr = ctypes.c_ssize_t
+            get_fn.restype = long_ptr
+            get_fn.argtypes = [wintypes.HWND, ctypes.c_int]
+            set_fn.restype = long_ptr
+            set_fn.argtypes = [wintypes.HWND, ctypes.c_int, long_ptr]
+            current = int(get_fn(wintypes.HWND(hwnd), _GWL_EXSTYLE))
+            desired = _taskbar_exstyle(current)
+            if desired != current:
+                set_fn(wintypes.HWND(hwnd), _GWL_EXSTYLE, long_ptr(desired))
+                # 只改 GWL_EXSTYLE 不会通知 Explorer 刷新任务栏按钮，
+                # 补一次 SWP_FRAMECHANGED（不动位置尺寸）让样式真正生效。
+                try:
+                    user32.SetWindowPos(
+                        wintypes.HWND(hwnd), None, 0, 0, 0, 0, _SWP_FRAME_REFRESH)
+                except Exception:
+                    pass
+            readback = int(get_fn(wintypes.HWND(hwnd), _GWL_EXSTYLE))
+            return bool(readback & _WS_EX_APPWINDOW) and not bool(readback & _WS_EX_TOOLWINDOW)
+        except Exception:
+            return False
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        try:
+            if getattr(self, "_fm_first_show_pending", False):
+                self._fm_first_show_pending = False
+                # 真机 P0（Win10 19045）：Frameless 首屏带 WS_MINIMIZE 时
+                # 窗口缩到 (-32000,-32000)，IsIconic=1，用户以为「卡死」。
+                # 只在首次 show 纠正，之后用户主动最小化不再被覆盖。
+                if self.isMinimized():
+                    self.showNormal()
+                self._fm_ensure_taskbar_style()
+        except Exception:
+            pass
         try:
             if getattr(self, "_fm_corner_pending", False):
                 self._fm_corner_pending = False
@@ -660,4 +736,4 @@ class FramelessWindowMixin:
             return False
 
 
-__all__ = ["FramelessWindowMixin", "_edge_from_pos"]
+__all__ = ["FramelessWindowMixin", "_edge_from_pos", "_taskbar_exstyle"]
