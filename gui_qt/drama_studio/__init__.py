@@ -41,15 +41,4 @@ def open_drama_studio(main_window, ctx=None) -> DramaStudioWindow:
     win = DramaStudioWindow(context, parent=main_window)
     main_window._drama_studio = win
     win.show()
-    # 入口在 _switch 里早退（不切导航态），但内容栈仍须把该页放成当前页：
-    # QStackedWidget 只给 currentWidget 完整布局，隐藏页的 viewport 会缩到
-    # 630px，比该页 798px 的最小宽还窄，宽度门禁会报出 168px 的假性横向
-    # 滚动条。这里只动内容栈、不动导航按钮 / 面包屑，独立窗口叠在底衬之上。
-    try:
-        scroll = (getattr(main_window, "_scrolls", {}) or {}).get("短剧成片")
-        stack = getattr(main_window, "_stack", None)
-        if scroll is not None and stack is not None:
-            stack.setCurrentWidget(scroll)
-    except Exception:                                       # noqa: BLE001
-        pass
     return win

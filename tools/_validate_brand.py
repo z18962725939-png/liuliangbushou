@@ -376,6 +376,8 @@ def check_layout_overflow() -> None:
     over = []
     for name, scroll in win._scrolls.items():
         win.switch_to(name)
+        # switch_to 对「短剧成片」已改为弹独立窗口、不再切内容栈，故显式置当前页以保证测量前提。
+        win._stack.setCurrentWidget(scroll)
         app.processEvents()
         page = scroll.widget()
         if page is None:

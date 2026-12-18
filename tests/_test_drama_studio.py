@@ -236,6 +236,52 @@ def main() -> int:
     chk("错误归一化走 _report_error 且上屏到新窗口",
         "STUDIO_ERROR error_in_status=True error_in_log=True" in out)
 
+    print("\n== 6. P1 修复钉死：导航态与内容栈分离 / 门禁测量前提显式化 ==")
+    init_src = sources.get("__init__.py", "")
+    chk("open_drama_studio 不再代主窗口切内容栈（__init__.py 无 setCurrentWidget/_stack/_scrolls）",
+        all(w not in init_src for w in ("setCurrentWidget", "_stack", "_scrolls")))
+    chk("包内不存在针对主窗口内容栈的补偿",
+        "main_window._stack" not in whole and "main_window._scrolls" not in whole)
+    chk("open_drama_studio 契约尾句仍是 return win，幂等/ctx 缺省兜底保持",
+        "return win" in init_src
+        and "existing.isVisible()" in init_src
+        and 'getattr(main_window, "ctx", None)' in init_src)
+
+    brand_src = (ROOT / "tools" / "_validate_brand.py").read_text(encoding="utf-8", errors="replace")
+    lo_start = brand_src.find("def check_layout_overflow(")
+    lo_body = brand_src[lo_start:brand_src.find("\ndef ", lo_start + 1)] if lo_start >= 0 else ""
+    chk("check_layout_overflow 存在且可定位到完整函数体", lo_start >= 0 and len(lo_body) > 200)
+    chk("宽度门禁循环内显式把被测页设为当前页",
+        "win._stack.setCurrentWidget(scroll)" in lo_body)
+    loop = lo_body[lo_body.find("for name, scroll in win._scrolls.items():"):]
+    chk("显式 setCurrentWidget 位于 switch_to 之后、processEvents 之前",
+        all(k in loop for k in ("win.switch_to(name)", "app.processEvents()",
+                                "win._stack.setCurrentWidget(scroll)"))
+        and loop.index("win.switch_to(name)")
+        < loop.index("win._stack.setCurrentWidget(scroll)")
+        < loop.index("app.processEvents()"))
+    chk("判据 gap > 0 与 viewport/minimumSizeHint 量法未被放宽",
+        "gap = page.minimumSizeHint().width() - scroll.viewport().width()" in lo_body
+        and "if gap > 0:" in lo_body)
+    chk("仍遍历全部 _scrolls 且 chk 文案未改",
+        "for name, scroll in win._scrolls.items():" in lo_body
+        and 'f"全部 {len(win._scrolls)} 个页面宽度都装得下"' in lo_body
+        and "有页面超出窗口宽度（会出现横向滚动条）" in lo_body)
+    chk("门禁改动附测量前提说明注释", "测量前提" in lo_body and "switch_to" in lo_body)
+
+    # (c) 原有源码级合规断言不许删改（防「删断言刷绿」）
+    self_src = Path(__file__).read_text(encoding="utf-8", errors="replace")
+    chk("§4 源码级合规断言全部保留（未删断言刷绿）",
+        all(t in self_src for t in (
+            "包内无第三方域名/全局事件过滤器/QTimer.singleShot/QProgressBar 残留",
+            "禁区 nav 字样不出现在包内", "业务按钮统一 connect_guarded",
+            "不新写 font-size（字号五档门禁）", "构造期不联网不起进程",
+            "settings 读写统一走 ctx.settings / ctx.save_settings",
+            "设置弹窗读写 drama_prompts")))
+    chk_calls = sum(1 for l in self_src.splitlines() if l.lstrip().startswith("chk("))
+    chk("断言总数只增不减（chk 调用 ≥40）", chk_calls >= 40,
+        f"chk_calls={chk_calls}")
+
     total = len(PASS) + len(FAIL)
     print(f"\nDRAMA_STUDIO_TDD_RESULT: {len(PASS)}/{total} passed, {len(FAIL)} failed")
     if FAIL:
