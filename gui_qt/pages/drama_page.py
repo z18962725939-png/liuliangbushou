@@ -20,6 +20,7 @@
   中途的进度由服务端主动推 progress.update，不是我们猜的。
 """
 import json
+import os
 import re
 import threading
 import time
@@ -52,10 +53,13 @@ from .drama_reverse_view import DramaReverseView
 from gui_qt.widgets.kit import DisclosurePanel, Segmented
 from gui_qt.widgets.progress import FlowProgressBar
 
+from justoneapi_collector import branding
 from justoneapi_collector import drama_batch as dbatch
 from justoneapi_collector import drama_bundle, drama_bridge
 from justoneapi_collector import drama_finish as dfin
+from justoneapi_collector import drama_flow
 from justoneapi_collector import drama_image as dimg
+from justoneapi_collector import drama_net
 from justoneapi_collector import drama_script as dsc
 from justoneapi_collector import drama_video as dvid
 from justoneapi_collector import drama_voice as dvoc
@@ -106,6 +110,149 @@ _STEP_WORDS = {
     "video": ("提示词", "英文"),
     "concat": ("拼接", "导出"),
 }
+
+# ── 流程配置接线（纯函数层：无 Qt、无 IO、无网络，便于门禁直接测） ──────
+# _SCRIPT_STEPS 是 _mark_stage_from_text / _rerun_step / _generate_images
+# 的语义真相，永不改字面量；drama_flow 下的 S 编号只映射到这里做「显示」。
+_FLOW_CODE_TO_KEY = {
+    "S01": "fix", "S02": "polish", "S03": "product", "S04": "storyboard",
+    "S05": "chars", "S06": "scenes", "S07": "props", "S08": "grid",
+    "S09": "video", "S11": "concat",
+}
+_FLOW_SOURCES = ("本地默认", "远程下发", "客户模板")
+_RELAY_SPECS = (
+    ("生图中转", (dimg.KEY_BASE, dimg.KEY_MODEL, dimg.KEY_KEY)),
+    ("生视频中转", (dvid.KEY_BASE, dvid.KEY_MODEL, dvid.KEY_KEY)),
+    ("配音中转", (dvoc.KEY_BASE, dvoc.KEY_MODEL, dvoc.KEY_KEY)),
+)
+# 额度/鉴权类错误只给链接式引导，不内置任何收款能力。
+_QUOTA_GUIDE = (
+    "额度/鉴权类错误不再自动重试：请到所用平台的官网检查 Key 与余额"
+    "（例如 platform.deepseek.com / platform.moonshot.cn 的充值页，"
+    "由你自己在浏览器完成）；软件不收款、不内置支付、不自动重试。")
+
+
+def _flow_rows(steps) -> list[dict]:
+    """步骤元数据只读归一：缺配置/坏类型一律回退内置默认，绝不抛异常。"""
+    rows = steps if isinstance(steps, (list, tuple)) else None
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        rows = drama_flow.steps_from_flow({})
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _flow_step_view(steps) -> dict[str, dict]:
+    """语义键 → 步骤条显示信息（文案 / 关键词 / tooltip 只影响显示）。"""
+    by_code: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for row in _flow_rows(steps):
+        code = str(row.get("code") or "")
+        name = str(row.get("name") or "").strip()
+        if not code or not name or row.get("clickable") is not True:
+            continue
+        raw = row.get("words")
+        words = (tuple(str(w).strip() for w in raw if str(w).strip())
+                 if isinstance(raw, (list, tuple)) else ())
+        by_code[code] = (name, words)
+    out: dict[str, dict] = {}
+    for key, code, fallback_name in _SCRIPT_STEPS:
+        name, words = by_code.get(
+            code, (fallback_name, tuple(_STEP_WORDS.get(key, ()))))
+        if not words:
+            words = tuple(_STEP_WORDS.get(key, ()))
+        tip = ("按每段的视频提示词出图；每 9 张拼一张宫格图" if key == "grid"
+               else "点击从这一步重跑；下游结果会标回待运行")
+        tip += f" · {name}"
+        if words:
+            tip += f"（关键词：{' / '.join(words)}）"
+        out[key] = {"code": code, "name": name, "words": words,
+                    "tooltip": tip, "key": _FLOW_CODE_TO_KEY.get(code, key)}
+    return out
+
+
+def _flow_stage_rows(steps, status: str = "待运行") -> list[tuple[str, str]]:
+    """clickable=False 的只读阶段行：(code, QLabel 文案)，显示名与当前状态。"""
+    text = str(status or "待运行").strip() or "待运行"
+    out: list[tuple[str, str]] = []
+    for row in _flow_rows(steps):
+        if row.get("clickable") is not False:
+            continue
+        code = str(row.get("code") or row.get("key") or "")
+        name = str(row.get("name") or "").strip()
+        if not code or not name:
+            continue
+        out.append((code, f"{code} {name} · {text}（只读）"))
+    return out
+
+
+def flow_status_text(status) -> str:
+    """流程配置卡的一行状态；来源只认 drama_flow 的三种固定取值。"""
+    s = status if isinstance(status, dict) else {}
+    source = str(s.get("source") or "本地默认")
+    if source not in _FLOW_SOURCES:
+        source = "本地默认"
+    version = str(s.get("version") or drama_flow.DEFAULTS_VERSION)
+    updated = str(s.get("updated_at") or "未更新")
+    remote = "已开启" if s.get("remote_enabled") is True else "默认关闭"
+    error = str(s.get("last_error") or "无")
+    return (f"流程配置：来源 {source} / 版本 {version} / 更新 {updated} "
+            f"/ 同步 {remote} / 最近错误 {error}")
+
+
+def _output_dir_probe(base) -> tuple[str, bool]:
+    """只读算输出目录与可写性：不 mkdir、不写文件、不起进程。"""
+    try:
+        path = Path(base)
+        target = path if path.is_dir() else path.parent
+        return str(path), bool(target.is_dir() and os.access(str(target), os.W_OK))
+    except Exception:                                       # noqa: BLE001
+        return str(base or ""), False
+
+
+def chain_check_lines(settings, probes) -> list[str]:
+    """只读链路自检结论（逐行人话）；纯函数，零请求、零写盘、零进程。"""
+    s = settings if isinstance(settings, dict) else {}
+    p = probes if isinstance(probes, dict) else {}
+    keys = s.get("geo_api_keys")
+    n_keys = (sum(1 for v in keys.values() if str(v or "").strip())
+              if isinstance(keys, dict) else 0)
+    lines: list[str] = []
+    flags: list[bool] = []
+    flags.append(bool(n_keys))
+    lines.append("· AI 引擎 Key：" + (f"已填（{n_keys} 个引擎）" if n_keys
+                                    else "未填（geo_api_keys 为空）"))
+    for label, names in _RELAY_SPECS:
+        missing = [k for k in names if not str(s.get(k) or "").strip()]
+        flags.append(not missing)
+        lines.append(f"· {label}："
+                     + (f"未填（缺 {', '.join(missing)}）" if missing
+                        else "已填（地址 / 模型 / Key）"))
+    ff = str(p.get("ffmpeg") or "").strip()
+    flags.append(bool(ff))
+    lines.append("· ffmpeg：" + (f"可用（{ff}）" if ff else
+                                "找不到 ffmpeg（合成成片需要剪辑组件自带或 PATH 中的 ffmpeg）"))
+    bundle = p.get("bundle") is True
+    flags.append(bundle)
+    lines.append("· 剪辑组件：" + ("已安装" if bundle
+                                 else "未安装（需要时到「组件」区按需下载）"))
+    outdir = str(p.get("output_dir") or "")
+    writable = p.get("output_writable") is True
+    flags.append(writable)
+    lines.append(f"· 输出目录：{outdir or '未取得'} · "
+                 + ("可写" if writable else "不可写"))
+    lines.append(f"链路自检：{sum(flags)}/{len(flags)} 项就绪"
+                 "（只读检查，未发起任何网络请求）")
+    return lines
+
+
+def _normalize_error_text(exc_or_text) -> str:
+    """稳定错误码 + 中文人话；额度/鉴权类追加链接式引导，不重试。"""
+    try:
+        code, zh = drama_net.normalize_error(exc_or_text)
+    except Exception:                                       # noqa: BLE001
+        code, zh = "UNKNOWN_ERROR", drama_net.clean_error(str(exc_or_text))
+    text = f"[{code}] {zh}"
+    if drama_net.is_quota_error(code):
+        text += "；" + _QUOTA_GUIDE
+    return text
 
 
 def _read_docx(path: str) -> str:
@@ -174,6 +321,10 @@ class DramaPage(QWidget):
         self._work_status_tone = "idle"
         # 资产库回填：勾选的资产会以英文形象设定注入 S08 的每段提示词
         self._asset_refs: list[dict] = self._load_asset_refs()
+        # 流程配置只在构造期读本机缓存（纯数据、不联网、不起进程）；
+        # 远程同步必须由客户在「流程配置」卡里显式开启并点「立即同步」。
+        self._flow = drama_flow.load_flow(self.ctx.settings)
+        self._stage_timers: dict[str, drama_net.StageTimer] = {}
         self._build_ui()
         connect_guarded(self._sig.progress, self._on_progress,
                         label="剪辑进度")
@@ -272,11 +423,11 @@ class DramaPage(QWidget):
         #   客户真正等的是下载，把 450 写在按钮上会让人以为要下 450，
         #   结果进度条跑得比预期快 —— 这种"惊喜"是拿信息不准换来的，不要。
         self.dl_btn = QPushButton("下载剪辑组件（约 420MB，只下一次）")
-        connect_guarded(self.dl_btn.clicked, lambda *_: self._download_bundle(), on_error=lambda msg: self.status.setText(msg), label="download bundle")
+        connect_guarded(self.dl_btn.clicked, lambda *_: self._download_bundle(), on_error=lambda msg: self._report_error(msg), label="download bundle")
         self.dl_btn.setVisible(False)
         btn_row.addWidget(self.dl_btn)
         self.open_dir_btn = QPushButton("打开素材输出目录")
-        connect_guarded(self.open_dir_btn.clicked, lambda *_: self._open_outputs(), on_error=lambda msg: self.status.setText(msg), label="open outputs")
+        connect_guarded(self.open_dir_btn.clicked, lambda *_: self._open_outputs(), on_error=lambda msg: self._report_error(msg), label="open outputs")
         btn_row.addWidget(self.open_dir_btn)
         btn_row.addStretch()
         eng_l.addLayout(btn_row)
@@ -299,11 +450,11 @@ class DramaPage(QWidget):
 
         pb = QHBoxLayout()
         self.new_btn = QPushButton("新增剧集（选素材文件夹）")
-        connect_guarded(self.new_btn.clicked, lambda *_: self._new_project(), on_error=lambda msg: self.status.setText(msg), label="new project")
+        connect_guarded(self.new_btn.clicked, lambda *_: self._new_project(), on_error=lambda msg: self._report_error(msg), label="new project")
         self.refresh_btn = QPushButton("刷新")
-        connect_guarded(self.refresh_btn.clicked, lambda *_: self._refresh_projects(), on_error=lambda msg: self.status.setText(msg), label="refresh projects")
+        connect_guarded(self.refresh_btn.clicked, lambda *_: self._refresh_projects(), on_error=lambda msg: self._report_error(msg), label="refresh projects")
         self.del_btn = QPushButton("删除剧集")
-        connect_guarded(self.del_btn.clicked, lambda *_: self._delete_project(), on_error=lambda msg: self.status.setText(msg), label="delete project")
+        connect_guarded(self.del_btn.clicked, lambda *_: self._delete_project(), on_error=lambda msg: self._report_error(msg), label="delete project")
         for b in (self.new_btn, self.refresh_btn, self.del_btn):
             pb.addWidget(b)
         pb.addStretch()
@@ -323,9 +474,9 @@ class DramaPage(QWidget):
 
         eb = QHBoxLayout()
         self.analyze_btn = QPushButton("分析选中剧集（转写 + 场景 + 字幕）")
-        connect_guarded(self.analyze_btn.clicked, lambda *_: self._analyze(), on_error=lambda msg: self.status.setText(msg), label="analyze")
+        connect_guarded(self.analyze_btn.clicked, lambda *_: self._analyze(), on_error=lambda msg: self._report_error(msg), label="analyze")
         self.scan_btn = QPushButton("重新扫描")
-        connect_guarded(self.scan_btn.clicked, lambda *_: self._scan(), on_error=lambda msg: self.status.setText(msg), label="scan")
+        connect_guarded(self.scan_btn.clicked, lambda *_: self._scan(), on_error=lambda msg: self._report_error(msg), label="scan")
         for b in (self.analyze_btn, self.scan_btn):
             eb.addWidget(b)
         eb.addStretch()
@@ -345,9 +496,9 @@ class DramaPage(QWidget):
 
         ob = QHBoxLayout()
         self.export_btn = QPushButton("生成成片并导出")
-        connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self.status.setText(msg), label="export")
+        connect_guarded(self.export_btn.clicked, lambda *_: self._export(), on_error=lambda msg: self._report_error(msg), label="export")
         self.open_out_btn = QPushButton("打开成片目录")
-        connect_guarded(self.open_out_btn.clicked, lambda *_: self._open_outputs(), on_error=lambda msg: self.status.setText(msg), label="open outputs")
+        connect_guarded(self.open_out_btn.clicked, lambda *_: self._open_outputs(), on_error=lambda msg: self._report_error(msg), label="open outputs")
         for b in (self.export_btn, self.open_out_btn):
             ob.addWidget(b)
         ob.addStretch()
@@ -395,7 +546,7 @@ class DramaPage(QWidget):
             "中途失败会停下并说明卡在哪一步")
         connect_guarded(self.script_auto_btn.clicked,
                         lambda *_: self._run_auto_flow(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="一键全流程")
         head.addWidget(self.script_auto_btn)
         self.batch_btn = QPushButton("批量多集")
@@ -406,9 +557,19 @@ class DramaPage(QWidget):
             "每集一个独立文件夹，单集失败不影响后面的集")
         connect_guarded(self.batch_btn.clicked,
                         lambda *_: self._run_batch_episodes(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="批量多集")
         head.addWidget(self.batch_btn)
+        self.link_check_btn = QPushButton("链路自检")
+        self.link_check_btn.setObjectName("Ghost")
+        self.link_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.link_check_btn.setToolTip(
+            "只读检查本机设置与组件：不发请求、不起停服务、不改端口、不写配置")
+        connect_guarded(self.link_check_btn.clicked,
+                        lambda *_: self._run_link_check(),
+                        on_error=lambda msg: self._report_error(msg),
+                        label="链路自检")
+        head.addWidget(self.link_check_btn)
         head.addStretch(1)
         self.work_status = QLabel("待运行")
         self.work_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -432,6 +593,163 @@ class DramaPage(QWidget):
         rv.addLayout(body, 1)
         self._set_work_status("待运行", "idle")
 
+    # ── 链路自检 / 错误归一化 / 流程配置 ─────────────────────────
+
+    def _run_link_check(self):
+        """只读探测并出结论：不发请求、不起停服务、不改端口、不写系统配置。"""
+        # 参考 drama_script.output_dir() 的路径算法，但不调用它（它会创建目录），
+        # 自检保持纯只读；branding.app_data_dir() 本身也只算不创建。
+        base = branding.app_data_dir() / "drama_script"
+        outdir, writable = _output_dir_probe(base)
+        probes = {
+            "ffmpeg": dfin.ffmpeg_exe(),
+            "bundle": bool(drama_bundle.is_installed()),
+            "output_dir": outdir,
+            "output_writable": writable,
+        }
+        lines = chain_check_lines(self.ctx.settings, probes)
+        for line in lines:
+            append_log(self.log, line)
+        summary = lines[-1]
+        ready = all(not any(w in x for w in ("未填", "找不到", "未安装", "不可写"))
+                    for x in lines[:-1])
+        self._set_work_status("链路自检：" + ("全部就绪" if ready else "有待补项"),
+                              "ok" if ready else "warn")
+        self.work_status.setToolTip("\n".join(lines))   # 逐行结论挂在状态上
+        self.status.setText(summary)
+
+    def _report_error(self, exc_or_text):
+        """统一上屏：稳定错误码 + 中文人话 + 额度类链接式引导。"""
+        msg = _normalize_error_text(exc_or_text)
+        self.status.mark("error")
+        self.status.setText(msg)
+        append_log(self.log, msg)
+
+    def _log_stage_timer(self, name: str):
+        """阶段耗时只在完成/失败回调里追加一行 log，不改线程模型。"""
+        timer = getattr(self, "_stage_timers", {}).pop(name, None)
+        if timer is not None:
+            append_log(self.log, f"[耗时] {timer.report()}")
+
+    def _refresh_stage_labels(self):
+        labels = getattr(self, "_stage_labels", {})
+        if not labels:
+            return
+        rows = _flow_stage_rows(drama_flow.steps_from_flow(self._flow),
+                                getattr(self, "_work_status_text", "待运行"))
+        for code, text in rows:
+            lab = labels.get(code)
+            if lab is not None:
+                lab.setText(text)
+
+    def _refresh_flow_status(self):
+        """同步后重读规则缓存、刷新状态行 / 步骤条文案 / 只读阶段行。"""
+        if hasattr(self, "flow_status_label"):
+            self.flow_status_label.setText(
+                flow_status_text(drama_flow.flow_status(self.ctx.settings)))
+        self._flow = drama_flow.load_flow(self.ctx.settings)
+        self._step_view = _flow_step_view(drama_flow.steps_from_flow(self._flow))
+        for key, info in self._step_view.items():
+            btn = getattr(self, "_step_labels", {}).get(key)
+            if btn is not None:
+                btn.setToolTip(info["tooltip"])
+        for key in getattr(self, "_step_states", {}):
+            self._apply_step_style(key)
+        self._refresh_stage_labels()
+
+    def _set_flow_remote(self, on: bool):
+        self.ctx.settings[drama_flow.REMOTE_ENABLED_KEY] = bool(on)
+        self.ctx.save_settings()
+        self._refresh_flow_status()
+        text = ("已允许从更新源同步流程配置（仍需点「立即同步」）" if on
+                else "已关闭流程配置同步（默认关闭，不会发起网络请求）")
+        self.status.setText(text)
+        append_log(self.log, f"[流程配置] {text}")
+
+    def _sync_flow_remote(self):
+        # 开关未显式打开时绝不调用 refresh_remote，也绝不发任何网络请求。
+        if self.ctx.settings.get(drama_flow.REMOTE_ENABLED_KEY) is not True:
+            text = "远程下发未开启（默认关闭），未发起任何网络请求"
+            self.status.setText(text)
+            append_log(self.log, f"[流程配置] {text}")
+            self._refresh_flow_status()
+            return
+        ok, reason, _data = drama_flow.refresh_remote(self.ctx.settings)
+        self.ctx.save_settings()
+        self._refresh_flow_status()
+        self.status.mark("ok" if ok else "warn")
+        self.status.setText(reason)
+        append_log(self.log, f"[流程配置] {reason}")
+
+    def _reset_flow(self):
+        """只删规则缓存单文件 + 三个状态键，客户模板一个都不碰。"""
+        cache = branding.app_data_dir() / "drama_flow" / "flow.json"
+        try:
+            cache.unlink(missing_ok=True)
+        except OSError as exc:                              # noqa: BLE001
+            self._report_error(exc)
+            return
+        for key in ("drama_flow_version", "drama_flow_updated_at",
+                    "drama_flow_last_error"):
+            self.ctx.settings.pop(key, None)
+        self.ctx.save_settings()
+        self._refresh_flow_status()
+        text = "已恢复内置默认流程配置（客户模板未改动）"
+        self.status.setText(text)
+        append_log(self.log, f"[流程配置] {text}")
+
+    def _build_flow_config_card(self, v: QVBoxLayout):
+        """左栏「流程配置」：状态行 + 远程开关 + 立即同步 / 恢复默认。"""
+        self.flow_panel = DisclosurePanel(
+            "流程配置", meta="本机规则 JSON · 默认关闭", mode="light", parent=self)
+        fb = QWidget(self.flow_panel)
+        fl = QVBoxLayout(fb)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(10)
+        self.flow_panel.add_widget(fb)
+
+        self.flow_status_label = QLabel(
+            flow_status_text(drama_flow.flow_status(self.ctx.settings)))
+        self.flow_status_label.setObjectName("Caption")
+        self.flow_status_label.setWordWrap(True)
+        fl.addWidget(self.flow_status_label)
+
+        self.flow_remote_box = QCheckBox("允许从更新源同步流程配置")
+        self.flow_remote_box.setToolTip(
+            "默认关闭；只有打开后点「立即同步」才会向更新源同源目录发一次 GET")
+        self.flow_remote_box.setChecked(
+            self.ctx.settings.get(drama_flow.REMOTE_ENABLED_KEY) is True)
+        connect_guarded(self.flow_remote_box.toggled,
+                        lambda on: self._set_flow_remote(bool(on)),
+                        on_error=lambda msg: self._report_error(msg),
+                        label="流程配置同步开关")
+        fl.addWidget(self.flow_remote_box)
+
+        frow = QHBoxLayout()
+        frow.setSpacing(8)
+        self.flow_sync_btn = QPushButton("立即同步")
+        self.flow_sync_btn.setObjectName("Ghost")
+        connect_guarded(self.flow_sync_btn.clicked,
+                        lambda *_: self._sync_flow_remote(),
+                        on_error=lambda msg: self._report_error(msg),
+                        label="立即同步流程配置")
+        frow.addWidget(self.flow_sync_btn)
+        self.flow_reset_btn = QPushButton("恢复默认")
+        connect_guarded(self.flow_reset_btn.clicked,
+                        lambda *_: self._reset_flow(),
+                        on_error=lambda msg: self._report_error(msg),
+                        label="恢复默认流程配置")
+        frow.addWidget(self.flow_reset_btn)
+        frow.addStretch()
+        fl.addLayout(frow)
+
+        hint = QLabel("规则 JSON 仅作数据读取、不执行；恢复默认不会清掉"
+                     "客户自己改的提示词模板与资产参考。")
+        hint.setObjectName("Caption")
+        hint.setWordWrap(True)
+        fl.addWidget(hint)
+        v.addWidget(self.flow_panel)
+
     def _build_step_rail(self) -> QFrame:
         rail = QFrame(self)
         rail.setObjectName("DramaStepRail")
@@ -446,17 +764,18 @@ class DramaPage(QWidget):
         cap.setObjectName("Caption")
         rl.addWidget(cap)
 
+        # 语义键 / 回调 / 步骤数一律照旧；只有中文名与关键词由规则数据提供。
+        self._step_view = _flow_step_view(drama_flow.steps_from_flow(self._flow))
         self._step_labels: dict[str, QPushButton] = {}
         self._step_states: dict[str, str] = {}
         for key, _code, _name in _SCRIPT_STEPS:
             btn = QPushButton(rail)
             btn.setFlat(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(self._step_view[key]["tooltip"])
             if key == "grid":
-                btn.setToolTip("按每段的视频提示词出图；每 9 张拼一张宫格图")
                 btn.clicked.connect(lambda _=False: self._generate_images())
             else:
-                btn.setToolTip("点击从这一步重跑；下游结果会标回待运行")
                 action = "assets" if key in ("chars", "scenes", "props") else key
                 btn.clicked.connect(lambda _=False, a=action: self._rerun_step(a))
             self._step_labels[key] = btn
@@ -465,7 +784,18 @@ class DramaPage(QWidget):
             self._apply_step_style(key)
         self._refresh_step_enabled()
         rl.addStretch(1)
-        hint = QLabel("S10 生视频 / S12 配音\n都在「生成」区按段跑")
+        cap2 = QLabel("后续阶段（只读）")
+        cap2.setObjectName("Caption")
+        rl.addWidget(cap2)
+        # S10/S12/S13/S14 只作阶段元数据，绝不画成可点空步骤。
+        self._stage_labels: dict[str, QLabel] = {}
+        for code, text in _flow_stage_rows(drama_flow.steps_from_flow(self._flow)):
+            lab = QLabel(text)
+            lab.setObjectName("Caption")
+            lab.setWordWrap(True)
+            self._stage_labels[code] = lab
+            rl.addWidget(lab)
+        hint = QLabel("生视频 / 配音 / 批量多集 / 合成成片\n都在「生成」区按段跑")
         hint.setObjectName("Caption")
         hint.setWordWrap(True)
         rl.addWidget(hint)
@@ -496,6 +826,9 @@ class DramaPage(QWidget):
         if lab is None:
             return
         code, name = _STEP_META[key]
+        view = getattr(self, "_step_view", {}).get(key)
+        if view:
+            name = view["name"]          # 只换显示名，语义 key 与回调不变
         fg, bg, bd = self._step_palette(self._step_states.get(key, "pending"))
         lab.setText(f"● {code}  {name}")
         lab.setStyleSheet(
@@ -622,6 +955,7 @@ class DramaPage(QWidget):
         self.work_status.setStyleSheet(
             "QLabel{color:%s;background:%s;border-radius:10px;"
             "padding:3px 10px;font-size:12px;}" % (fg, bg))
+        self._refresh_stage_labels()
 
     def _refresh_work_status(self):
         self._set_work_status(self._work_status_text, self._work_status_tone)
@@ -696,20 +1030,20 @@ class DramaPage(QWidget):
         self.script_import_txt = QPushButton("导入 txt / md")
         connect_guarded(self.script_import_txt.clicked,
                         lambda *_: self._import_script_text(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="导入剧本")
         row.addWidget(self.script_import_txt)
         self.script_import_docx = QPushButton("导入 docx")
         self.script_import_docx.setToolTip("Word 文档直接读正文，不需要装 Office")
         connect_guarded(self.script_import_docx.clicked,
                         lambda *_: self._import_script_docx(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="导入 Word 剧本")
         row.addWidget(self.script_import_docx)
         self.script_clear_btn = QPushButton("清空")
         connect_guarded(self.script_clear_btn.clicked,
                         lambda *_: self._clear_script(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="清空剧本")
         row.addWidget(self.script_clear_btn)
         row.addStretch()
@@ -768,14 +1102,14 @@ class DramaPage(QWidget):
         krb = QHBoxLayout()
         self.ai_save_btn = QPushButton("保存 Key")
         connect_guarded(self.ai_save_btn.clicked, lambda *_: self._save_ai_key(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="保存 Key")
         krb.addWidget(self.ai_save_btn)
         self.ai_test_btn = QPushButton("测试连接")
         self.ai_test_btn.setToolTip("真发一条短消息，确认地址 / 模型名 / Key 都对")
         connect_guarded(self.ai_test_btn.clicked,
                         lambda *_: self._test_ai_connection(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="测试连接")
         krb.addWidget(self.ai_test_btn)
         self.ai_key_hint = QLabel("Key 与「文案仿写」共用一份，存在本机配置里")
@@ -785,6 +1119,8 @@ class DramaPage(QWidget):
         kl.addLayout(krb)
         self._refresh_ai_key_edit()
         v.addWidget(self.ai_key_panel)
+
+        self._build_flow_config_card(v)
 
         # ②-2 生图（中转）：S08 用，OpenAI 兼容 /images/generations
         self.img_panel = DisclosurePanel("生图（中转）",
@@ -845,7 +1181,7 @@ class DramaPage(QWidget):
         self.img_save_btn = QPushButton("保存生图设置")
         connect_guarded(self.img_save_btn.clicked,
                         lambda *_: self._save_image_settings(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="保存生图设置")
         ib_row.addWidget(self.img_save_btn)
         self.img_force_box = QCheckBox("已出图的段也重跑")
@@ -918,7 +1254,7 @@ class DramaPage(QWidget):
         self.vid_save_btn = QPushButton("保存生视频设置")
         connect_guarded(self.vid_save_btn.clicked,
                         lambda *_: self._save_video_settings(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="保存生视频设置")
         vrow.addWidget(self.vid_save_btn)
         self.vid_hint = QLabel("每段单独提交；已有视频的段默认跳过")
@@ -976,7 +1312,7 @@ class DramaPage(QWidget):
             "给每个说话人单独选音色和语速；没分配的角色用上面的默认音色")
         connect_guarded(self.voice_cast_btn.clicked,
                         lambda *_: self._open_voice_cast(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="分配角色音色")
         cast_row.addWidget(self.voice_cast_btn)
         self.voice_cast_hint = QLabel("全部角色用默认音色")
@@ -992,7 +1328,7 @@ class DramaPage(QWidget):
         self.voice_save_btn = QPushButton("保存配音设置")
         connect_guarded(self.voice_save_btn.clicked,
                         lambda *_: self._save_voice_settings(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="保存配音设置")
         arow.addWidget(self.voice_save_btn)
         self.voice_hint = QLabel("每段一条 mp3；字幕导出 SRT，不烧进视频")
@@ -1114,53 +1450,53 @@ class DramaPage(QWidget):
         self.script_run_btn.setObjectName("Primary")
         self.script_run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         connect_guarded(self.script_run_btn.clicked, lambda *_: self._run_script(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="生成分镜")
         grid.addWidget(self.script_run_btn, 0, 0)
         self.script_stop_btn = QPushButton("停止")
         self.script_stop_btn.setEnabled(False)
         connect_guarded(self.script_stop_btn.clicked, lambda *_: self._stop_script(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="停止生成")
         grid.addWidget(self.script_stop_btn, 0, 1)
         self.script_xlsx_btn = QPushButton("导出 Excel")
         self.script_xlsx_btn.setEnabled(False)
         connect_guarded(self.script_xlsx_btn.clicked,
                         lambda *_: self._export_script("xlsx"),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="导出 Excel")
         grid.addWidget(self.script_xlsx_btn, 1, 0)
         self.script_md_btn = QPushButton("导出 Markdown")
         self.script_md_btn.setEnabled(False)
         connect_guarded(self.script_md_btn.clicked,
                         lambda *_: self._export_script("md"),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="导出 Markdown")
         grid.addWidget(self.script_md_btn, 1, 1)
         self.script_dir_btn = QPushButton("打开导出目录")
         connect_guarded(self.script_dir_btn.clicked,
                         lambda *_: self._open_script_dir(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="打开导出目录")
         self.script_img_btn = QPushButton("生成分镜图")
         self.script_img_btn.setToolTip("按每段的视频提示词出一张竖屏图；已有的段会跳过")
         self.script_img_btn.setEnabled(False)
         connect_guarded(self.script_img_btn.clicked,
                         lambda *_: self._generate_images(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="生成分镜图")
         grid.addWidget(self.script_img_btn, 2, 0)
         self.script_img_stop_btn = QPushButton("停止出图")
         self.script_img_stop_btn.setEnabled(False)
         connect_guarded(self.script_img_stop_btn.clicked,
                         lambda *_: self._stop_images(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="停止出图")
         grid.addWidget(self.script_img_stop_btn, 2, 1)
         self.script_imgdir_btn = QPushButton("打开图片目录")
         connect_guarded(self.script_imgdir_btn.clicked,
                         lambda *_: self._open_image_dir(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="打开图片目录")
         grid.addWidget(self.script_imgdir_btn, 3, 0)
         grid.addWidget(self.script_dir_btn, 3, 1)
@@ -1170,20 +1506,20 @@ class DramaPage(QWidget):
         self.script_video_btn.setEnabled(False)
         connect_guarded(self.script_video_btn.clicked,
                         lambda *_: self._generate_videos(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="生成分镜视频")
         grid.addWidget(self.script_video_btn, 4, 0)
         self.script_video_stop_btn = QPushButton("停止生视频")
         self.script_video_stop_btn.setEnabled(False)
         connect_guarded(self.script_video_stop_btn.clicked,
                         lambda *_: self._stop_videos(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="停止生视频")
         grid.addWidget(self.script_video_stop_btn, 4, 1)
         self.script_videodir_btn = QPushButton("打开视频目录")
         connect_guarded(self.script_videodir_btn.clicked,
                         lambda *_: self._open_video_dir(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="打开视频目录")
         grid.addWidget(self.script_videodir_btn, 5, 0)
         self.script_voice_btn = QPushButton("生成配音 + 字幕")
@@ -1192,27 +1528,27 @@ class DramaPage(QWidget):
         self.script_voice_btn.setEnabled(False)
         connect_guarded(self.script_voice_btn.clicked,
                         lambda *_: self._generate_voice(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="生成配音")
         grid.addWidget(self.script_voice_btn, 6, 0)
         self.script_voice_stop_btn = QPushButton("停止配音")
         self.script_voice_stop_btn.setEnabled(False)
         connect_guarded(self.script_voice_stop_btn.clicked,
                         lambda *_: self._stop_voice(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="停止配音")
         grid.addWidget(self.script_voice_stop_btn, 6, 1)
         self.script_srt_btn = QPushButton("只导出字幕")
         self.script_srt_btn.setEnabled(False)
         connect_guarded(self.script_srt_btn.clicked,
                         lambda *_: self._export_srt(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="导出字幕")
         grid.addWidget(self.script_srt_btn, 7, 0)
         self.script_voicedir_btn = QPushButton("打开配音目录")
         connect_guarded(self.script_voicedir_btn.clicked,
                         lambda *_: self._open_voice_dir(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="打开配音目录")
         grid.addWidget(self.script_voicedir_btn, 7, 1)
         self.script_finish_btn = QPushButton("合成一集 · 送入剪辑")
@@ -1222,7 +1558,7 @@ class DramaPage(QWidget):
         self.script_finish_btn.setEnabled(False)
         connect_guarded(self.script_finish_btn.clicked,
                         lambda *_: self._compose_and_import(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="合成并送入剪辑")
         grid.addWidget(self.script_finish_btn, 8, 0, 1, 2)
         self.script_firstframe_btn = QPushButton("生成首帧图（视频用）")
@@ -1232,7 +1568,7 @@ class DramaPage(QWidget):
         self.script_firstframe_btn.setEnabled(False)
         connect_guarded(self.script_firstframe_btn.clicked,
                         lambda *_: self._generate_first_frames(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="生成首帧图")
         grid.addWidget(self.script_firstframe_btn, 9, 0, 1, 2)
         self.script_batchlog_btn = QPushButton("批量记录")
@@ -1240,7 +1576,7 @@ class DramaPage(QWidget):
             "查看以前的批量结果：每集产物、失败原因、打开目录、重跑失败集")
         connect_guarded(self.script_batchlog_btn.clicked,
                         lambda *_: self._open_batch_history(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="批量记录")
         grid.addWidget(self.script_batchlog_btn, 10, 0, 1, 2)
         rl.addLayout(grid)
@@ -1270,7 +1606,7 @@ class DramaPage(QWidget):
                         self._show_segment_detail, label="查看分镜")
         connect_guarded(self.seg_table.cellDoubleClicked,
                         lambda *_: self._open_segment_image(),
-                        on_error=lambda msg: self.status.setText(msg),
+                        on_error=lambda msg: self._report_error(msg),
                         label="打开分镜图")
 
         self.seg_assets_info = QLabel("还没有生成过分镜")
@@ -2280,6 +2616,7 @@ class DramaPage(QWidget):
     # ── 剧本 → 分镜：生成 ────────────────────────────────────
 
     def _run_script(self):
+        self._stage_timers["分镜"] = drama_net.StageTimer("分镜")
         if not require_feature(self, "drama", "剧本生成分镜"):
             return
         if self._script_busy:
@@ -3032,6 +3369,7 @@ class DramaPage(QWidget):
         self._refresh_step_enabled()
 
     def _generate_images(self):
+        self._stage_timers["出图"] = drama_net.StageTimer("出图")
         if not require_feature(self, "drama", "剧本生成分镜"):
             return
         if self._img_busy:
@@ -3175,6 +3513,7 @@ class DramaPage(QWidget):
         self._set_row_image(row, bool(ok))
 
     def _on_images_done(self, payload):
+        self._log_stage_timer("出图")
         data = payload if isinstance(payload, dict) else {}
         self._grid_paths = [Path(p) for p in (data.get("grids") or [])]
         errors = data.get("errors") or []
@@ -3230,6 +3569,7 @@ class DramaPage(QWidget):
         self._img_outcome = ("failed", why)
 
     def _on_images_error(self, msg):
+        self._log_stage_timer("出图")
         self._mark_step("grid", "error")
         self._set_work_status("出图失败", "error")
         self.status.mark("error")
@@ -3262,6 +3602,7 @@ class DramaPage(QWidget):
         return path if path.is_file() else None
 
     def _generate_videos(self):
+        self._stage_timers["生视频"] = drama_net.StageTimer("生视频")
         if not require_feature(self, "drama", "分镜生视频"):
             return
         if self._video_busy:
@@ -3381,6 +3722,7 @@ class DramaPage(QWidget):
             self.status.setText(f"{msg}（{int(pct)}%）")
 
     def _on_video_done(self, payload):
+        self._log_stage_timer("生视频")
         data = payload if isinstance(payload, dict) else {}
         errors = data.get("errors") or []
         new_count = int(data.get("new") or 0)
@@ -3410,6 +3752,7 @@ class DramaPage(QWidget):
         self.status.setText(f"生视频失败：{why}")
 
     def _on_video_error(self, msg):
+        self._log_stage_timer("生视频")
         self._set_work_status("生视频失败", "error")
         self.status.mark("error")
         self.status.setText(f"生视频失败：{msg}")
@@ -3430,6 +3773,7 @@ class DramaPage(QWidget):
 
     # ── 剧本 → 分镜：S12 按段配音 + 字幕 ──────────────────────
     def _generate_voice(self):
+        self._stage_timers["配音"] = drama_net.StageTimer("配音")
         if not require_feature(self, "drama", "分镜配音"):
             return
         if self._voice_busy:
@@ -3563,6 +3907,7 @@ class DramaPage(QWidget):
             self.status.setText(f"{msg}（{int(pct)}%）")
 
     def _on_voice_done(self, payload):
+        self._log_stage_timer("配音")
         data = payload if isinstance(payload, dict) else {}
         errors = data.get("errors") or []
         new_count = int(data.get("new") or 0)
@@ -3600,6 +3945,7 @@ class DramaPage(QWidget):
         self.status.setText(f"配音失败：{why}")
 
     def _on_voice_error(self, msg):
+        self._log_stage_timer("配音")
         self._set_work_status("配音失败", "error")
         self.status.mark("error")
         self.status.setText(f"配音失败：{msg}")
@@ -4128,6 +4474,7 @@ class DramaPage(QWidget):
         self._refresh_step_enabled()
 
     def _on_script_error(self, msg):
+        self._log_stage_timer("分镜")
         if self._script_mode == "step":
             step = self._rerun_key
             if step == "assets":
@@ -4157,6 +4504,7 @@ class DramaPage(QWidget):
                                 f"一键全流程停在分镜：{msg}")
 
     def _on_script_done(self, result: dsc.DramaScriptResult):
+        self._log_stage_timer("分镜")
         self._script_result = result
         self._fill_seg_table(result)
         self._save_asset_snapshot(result)
