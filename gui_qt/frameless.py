@@ -734,25 +734,28 @@ class FramelessWindowMixin:
             return None
 
     def _fm_restore_native(self) -> None:
-        """showNormal + 原生 SWP_SHOWWINDOW，确保离开最小化/离屏坐标。"""
+        """Windows 首选原生 ShowWindow(SW_RESTORE=9)；非 Windows 回退 showNormal。
+
+        打包态真机实验：showNormal() + SetWindowPos(SWP_SHOWWINDOW) 都无法清除
+        WS_MINIMIZE；ShowWindow(hwnd, 9) 一次就把 IsIconic 1→0、rect 回正常。
+        """
+        # showNormal 保留给非 Windows / 伪句柄回退（离屏、异常场景也能恢复）。
         try:
             self.showNormal()
         except Exception:
             pass
-        if sys.platform != "win32":
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
+        # Windows 必须以 ShowWindow(SW_RESTORE=9) 为准：打包态实测它才是
+        # 唯一能清掉 WS_MINIMIZE 的调用；showNormal / SetWindowPos 都无效。
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
 
-            hwnd = int(self.winId())
-            if not hwnd:
-                return
-            # HWND_TOP=0；SWP_NOSIZE|SWP_NOMOVE|SWP_SHOWWINDOW = 0x0001|0x0002|0x0040
-            ctypes.windll.user32.SetWindowPos(
-                wintypes.HWND(hwnd), wintypes.HWND(0), 0, 0, 0, 0, 0x0043)
-        except Exception:
-            pass
+                hwnd = int(self.winId())
+                if hwnd:
+                    ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), 9)  # SW_RESTORE
+            except Exception:
+                pass
 
     @staticmethod
     def _fm_offscreen_rect(rect: tuple[int, int, int, int] | None) -> bool:

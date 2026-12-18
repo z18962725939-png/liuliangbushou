@@ -288,14 +288,26 @@ print("CHILD_WINDOWS_OK")
     # 必须触发 showNormal —— 这条能抓住「只看 Qt 状态」的回归。
     iconic_win = FramelessMain()
     iconic_win.init_frameless()
-    restored: list[bool] = []
+    restored: list[int] = []
     with mock.patch.object(iconic_win, "winId", return_value=987654), \
             mock.patch.object(ctypes.windll.user32, "IsIconic", return_value=1), \
-            mock.patch.object(iconic_win, "showNormal",
-                              side_effect=lambda: restored.append(True)):
+            mock.patch.object(ctypes.windll.user32, "ShowWindow",
+                              side_effect=lambda _h, cmd: restored.append(int(cmd))):
         iconic_win.showEvent(QShowEvent())
-    chk("原生 IsIconic=1 触发 showNormal（Qt 假阴回归）",
-        len(restored) >= 1, f"showNormal 调用 {len(restored)} 次")
+    chk("原生 IsIconic=1 用 ShowWindow(SW_RESTORE) 纠正（Qt 假阴回归）",
+        any(cmd == 9 for cmd in restored), f"ShowWindow 调用 cmd={restored}")
+
+    # 精确回归：恢复原语在 Windows 必须以 SW_RESTORE=9 调 ShowWindow，
+    # 只调 showNormal / SetWindowPos 的旧实现这条必红。
+    direct = FramelessMain()
+    direct.init_frameless()
+    direct_cmds: list[int] = []
+    with mock.patch.object(direct, "winId", return_value=987655), \
+            mock.patch.object(ctypes.windll.user32, "ShowWindow",
+                              side_effect=lambda _h, cmd: direct_cmds.append(int(cmd))):
+        direct._fm_restore_native()
+    chk("_fm_restore_native 首选 ShowWindow(SW_RESTORE=9)",
+        direct_cmds == [9], f"cmd={direct_cmds}")
 
     # 非 Windows 回退仍用 Qt.isMinimized()，同样必须纠正。
     fallback = FramelessMain()
