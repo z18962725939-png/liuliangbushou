@@ -154,10 +154,12 @@ PAGES: tuple[PageSpec, ...] = (
              '<path d="M3 9h18"/><path d="M8 4v5"/><path d="M16 4v5"/>'
              '<path d="M10 13l5 3-5 3z"/>',
         icon_note="场记板 + 播放三角（剧本到成片）",
+        quick=("短剧生成：剧本分镜到成片", "新"),
         spec_extra=("justoneapi_collector.drama_bridge",
                     "justoneapi_collector.drama_bundle",
-                    "justoneapi_collector.drama_script"),
-        guide_no=9, quick_no=0, more_no=0, ux_no=0,
+                    "justoneapi_collector.drama_script",
+                    "gui_qt.drama_studio"),
+        guide_no=9, quick_no=1, more_no=0, ux_no=0,
         note="剧本 → 分镜（纯文本，不用下组件）与剧集 → 成片（需下载剪辑组件）"
              "共用这一页；按客户要求的「AI 短剧」落点。",
     ),

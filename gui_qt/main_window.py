@@ -1437,6 +1437,18 @@ class MainWindow(FramelessWindowMixin, QMainWindow):
             traceback.print_exc()
 
     def _switch(self, name):
+        # ★ 短剧生成：点「短剧成片」弹出独立短剧工作台窗口，主窗口保持原页不动。
+        #   工作台包由独立模块提供；落地前用函数体内 import + ImportError 降级
+        #   到原切页逻辑，保证单测与门禁在模块落地前不崩，落地后自动生效。
+        #   hiddenimports 防裁登记见 page_registry.py 该页的 spec_extra。
+        if name == "短剧成片":
+            try:
+                from gui_qt.drama_studio import open_drama_studio
+            except ImportError:
+                pass
+            else:
+                open_drama_studio(self)
+                return
         # 切到在册页时露出抽屉侧栏（_build_ui 结束时再显式回到四标签视图）。
         # 门禁 _validate_window_sizing 直接调 _switch("工作台") 后取
         # _stack.currentWidget()，这条调用链必须原样可用。

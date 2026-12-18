@@ -217,6 +217,7 @@ hiddenimports = [
     "justoneapi_collector.drama_bridge",
     "justoneapi_collector.drama_bundle",
     "justoneapi_collector.drama_script",
+    "gui_qt.drama_studio",
     "gui_qt.pages.comment_page",
     "justoneapi_collector.comment_mining",
     "gui_qt.pages.live_page",

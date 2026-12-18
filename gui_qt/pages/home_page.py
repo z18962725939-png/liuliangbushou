@@ -46,6 +46,7 @@ from gui_qt.widgets.stat import (ActionCard, BigNumber, GlowPanel, StepFlow,
 # 常用功能（工作台主区）：名称 → (一句话说明, 角标)
 # >>> PAGE-REGISTRY BEGIN quick_actions >>>
 QUICK_ACTIONS = [
+    ("短剧成片", "短剧生成：剧本分镜到成片", "新"),
     ("文案仿写", "粘链接扒文案，直接出分镜", "最常用"),
     ("视频下载", "批量下无水印素材", ""),
     ("视频号解析", "视频号链接转作者和直链", ""),
