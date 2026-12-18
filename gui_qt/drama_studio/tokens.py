@@ -124,6 +124,33 @@ STUDIO_ACTIONS = (
      "打开 12 nav 设置弹窗（读写 drama_prompts 与三套中转）"),
 )
 
+# ── 窗口层「面板 + 反馈」接线（按钮仍走 connect_guarded）────────────
+# (按钮文案, 窗口槽名, DramaPage 真实方法, 为什么绕一层)
+# 槽只补晨星式配置面板 / 可见反馈，随即调引擎真实方法，不重写业务逻辑。
+PANEL_WIRING = (
+    ("一键全流程", "_studio_auto_flow", "_run_auto_flow",
+     "晨星 .cx-pipe-body grid 1fr 1fr 双栏：左步骤勾选取 _AutoFlowDialog.extras 语义，"
+     "右参数镜像窗口既有控件；确认后仍由 _run_auto_flow 执行真实流程"),
+    ("刷新流程状态", "_studio_refresh_flow_status", "_refresh_flow_status",
+     "窗口「流程配置」下建同名可见 flow_status_label / flow_counts_label，"
+     "bridge_engine 自动覆盖；槽里再补 studio_status / studio_log / toast 反馈"),
+)
+
+# 「一键全流程」双栏面板的左栏步骤（与 _AutoFlowDialog 同语义，不新写业务）。
+AUTO_FLOW_BASE_STEPS = ("分镜", "出图", "宫格", "导出")
+AUTO_FLOW_EXTRAS = (
+    ("video", "继续生视频（按段）"),
+    ("voice", "继续配音并导出字幕"),
+    ("clip", "最后合成整集并送入剪辑"),
+)
+
+# 「导入分镜」与「导入剧本」共用引擎 _import_script_text 的真实业务路径：
+# 文件对话框标题沿用「导入剧本」，这里在窗口层把导入内容说清楚，不改业务路径。
+IMPORT_STORYBOARD_HINT = (
+    "导入分镜：选含「### 第N段」结构的 txt / md / srt 分镜稿，"
+    "与「导入剧本」共用同一个文本框，工程会自动识别分镜结构；"
+    "文件对话框标题沿用「导入剧本」。")
+
 # 晨星专有能力、工程没有真实能力承接：形态对齐但不实现，不摆按钮。
 # 只描述约束性质，不在源码里复刻这些第三方专有名词（合规门禁全文扫）。
 ALIGNED_ONLY = (

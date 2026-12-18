@@ -3,6 +3,8 @@
 左栏 200px 导航，右栏一个 QStackedWidget 承载 12 个页：
   · prompt 页：编辑系统提示词 / 用户模板，写 `ctx.settings["drama_prompts"]`；
   · params 页：写三套中转 KEY_* 设置，或镜像回窗口的既有参数控件；
+  · copy 页：「📋 分段复制后缀」真模板编辑器，写
+    `ctx.settings["drama_prompts"]["segment_copy_suffix"]`；
     保存后回调窗口重跑 `engine._load_*_settings()`，与原页共用一份配置。
 
 边界：只保留工程真实能力对应的页，不新增任何第三方专有能力页；
@@ -43,6 +45,14 @@ RELAY_FIELDS = (
 )
 IMAGE_KEYS = (dimg.KEY_BASE, dimg.KEY_MODEL, dimg.KEY_KEY,
               dimg.KEY_SIZE, dimg.KEY_STYLE)
+
+# 「📋 分段复制后缀」模板的专属键：落在 ctx.settings["drama_prompts"] 下，
+# 与 12 个提示词 / 参数页共用同一份配置，不另立平行配置体系。
+COPY_SUFFIX_KEY = "segment_copy_suffix"
+COPY_SUFFIX_NOTE = (
+    "在此输入分段复制后缀模板（例如 $index 段号、$text 段正文）。"
+    "保存后写入本机配置 drama_prompts.segment_copy_suffix，与其余提示词页"
+    "共用一份配置；当前工程只保存模板文本，不改变任何生成链路。")
 
 # 提示词页占位符说明（与 DramaPage._PromptSettingsDialog.HINTS 同源语义）
 PROMPT_HINTS = {
@@ -165,6 +175,43 @@ class _ParamsPane(QWidget):
 
     def stash(self) -> dict:
         return {key: edit.text().strip() for key, edit in self.edits.items()}
+
+
+class _CopyPane(QWidget):
+    """「📋 分段复制后缀」：一个真正的后缀模板多行编辑器（晨星 textarea）。
+
+    之前这一页误做成 3 个分镜参数的 _MirrorPane，与晨星的「输入分段复制
+    后缀模板」textarea 不对标。这里读写 drama_prompts[COPY_SUFFIX_KEY]，
+    save_all 仍走 ctx.save_settings()，不新增第二个配置文件。
+    """
+
+    def __init__(self, title: str, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        lay = QVBoxLayout(self)
+        lay.setSpacing(8)
+        head = QLabel(title)
+        head.setObjectName("H2")
+        lay.addWidget(head)
+        self.hint = QLabel(COPY_SUFFIX_NOTE)
+        self.hint.setObjectName("Caption")
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
+        lay.addWidget(QLabel("分段复制后缀模板"))
+        self.copy_edit = QPlainTextEdit()
+        self.copy_edit.setPlaceholderText("在此输入分段复制后缀模板…")
+        self.copy_edit.setMinimumHeight(160)
+        lay.addWidget(self.copy_edit, 1)
+        self.load()
+
+    def load(self):
+        overrides = self.ctx.get_setting("drama_prompts", {}) or {}
+        value = overrides.get(COPY_SUFFIX_KEY, "") if isinstance(overrides, dict) else ""
+        self.copy_edit.setPlainText(str(value or ""))
+
+    def stash(self) -> str:
+        """只回传模板文本；键名由 save_all 统一收口。"""
+        return self.copy_edit.toPlainText()
 
 
 class _MirrorPane(QWidget):
@@ -291,20 +338,6 @@ class StudioSettingsDialog(QDialog):
             setters = {"prefix": lambda v: self.ctx.settings.__setitem__("prefix", v),
                        "suffix": lambda v: self.ctx.settings.__setitem__("suffix", v)}
 
-        counts = None
-        if studio is not None and hasattr(studio, "count_mode"):
-            counts = {
-                "labels": {"segment_seconds": "每段分镜时长（秒）",
-                           "target_count": "指定段数（0 = AI 匹配）",
-                           "retries": "失败重试（0–3）"},
-                "read": self._read_count_field,
-            }
-        else:
-            counts = {"labels": {"segment_seconds": "每段分镜时长（秒）",
-                                 "target_count": "指定段数（0 = AI 匹配）",
-                                 "retries": "失败重试（0–3）"},
-                      "read": lambda k: str(self.ctx.settings.get(k) or "")}
-
         for key, label, kind, target in tokens.SETTINGS_NAV:
             if kind == "prompt":
                 pane = _PromptPane(target, label,
@@ -324,71 +357,30 @@ class StudioSettingsDialog(QDialog):
                 pane = _MirrorPane(
                     label, "S11 提示词拼接的前后缀；保存后直接写回工作台参数控件，"
                            "不另立配置键。", mirror, setters, self.stack)
+            elif target == "copy":
+                pane = _CopyPane(label, self.ctx, self.stack)
             else:
-                pane = _MirrorPane(
-                    label, "分段复制按工作台当前分镜参数执行；保存后写回工作台控件。",
-                    counts, self._count_setters(), self.stack)
+                # 固定契约：12 个 nav 的 target 全在上面；新增页必须显式给实现，
+                # 不悄悄退化成一个空壳页 / 参数页镜像。
+                raise ValueError(f"未实现的设置页：{target}")
             self.stack.addWidget(pane)
             self.panes.append(pane)
-
-    def _read_count_field(self, key: str) -> str:
-        studio = self.parent()
-        if studio is None:
-            return str(self.ctx.settings.get(key) or "")
-        table = {"segment_seconds": lambda: studio.dur_box.currentData(),
-                 "target_count": lambda: (studio.count_spin.value()
-                                          if int(studio.count_mode.currentData() or 0) == 1
-                                          else 0),
-                 "retries": lambda: studio.retry_spin.value()}
-        try:
-            return str(table[key]())
-        except Exception:                                      # noqa: BLE001
-            return ""
-
-    def _count_setters(self) -> dict:
-        studio = self.parent()
-        if studio is None:
-            return {k: (lambda v, k=k: self.ctx.settings.__setitem__(k, v))
-                    for k in ("segment_seconds", "target_count", "retries")}
-
-        def _sec(v):
-            try:
-                sec = int(v)
-            except (TypeError, ValueError):
-                return
-            idx = studio.dur_box.findData(sec)
-            if idx >= 0:
-                studio.dur_box.setCurrentIndex(idx)
-
-        def _count(v):
-            try:
-                n = int(v)
-            except (TypeError, ValueError):
-                return
-            studio.count_mode.setCurrentIndex(1 if n > 0 else 0)
-            if n > 0:
-                studio.count_spin.setValue(min(60, n))
-
-        def _retry(v):
-            try:
-                n = int(v)
-            except (TypeError, ValueError):
-                return
-            studio.retry_spin.setValue(max(0, min(3, n)))
-
-        return {"segment_seconds": _sec, "target_count": _count, "retries": _retry}
 
     def _select(self, row: int):
         if 0 <= row < self.stack.count():
             self.stack.setCurrentIndex(row)
 
     def save_all(self):
-        """把 12 个页的编辑结果落盘；提示词写 drama_prompts，中转写 KEY_*。"""
+        """把 12 个页的编辑结果落盘；模板 / 中转都收口到同一份配置。"""
         overrides = dict(self.ctx.get_setting("drama_prompts", {}) or {})
         for pane in self.panes:
             data = pane.stash()
             if isinstance(pane, _PromptPane):
                 overrides[pane.key] = data
+            elif isinstance(pane, _CopyPane):
+                # 后缀模板与提示词页共用 ctx.settings["drama_prompts"]，
+                # 不另建 config 文件 / 不新增平行配置体系。
+                overrides[COPY_SUFFIX_KEY] = data
             elif isinstance(pane, _ParamsPane):
                 for key, value in data.items():
                     if key == dvoc.KEY_SPEED:

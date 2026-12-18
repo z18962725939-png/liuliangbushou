@@ -87,8 +87,14 @@ class DramaStudioWindow(QDialog):
         self.out_details: dict[str, QPlainTextEdit] = {}
 
         # 业务控制器：构造后不 show，挂成子对象由窗口管理生命周期。
+        # ★ setParent 后必须显式 hide：Qt 在父窗口 show() 时会把所有「未被
+        #   显式隐藏」的子控件一并显示，旧页 640×480 的 754 个控件会留在
+        #   新窗口 z-order 底层；StudioCard(0.92 半透明) / StudioToggleBar
+        #   (transparent) raise_ 后 childAt 会命中旧页。hide() 只作用于
+        #   engine 及其子树，之后 reparent 到窗口的 assets_view 不受影响。
         self.engine = DramaPage(ctx)
         self.engine.setParent(self)
+        self.engine.hide()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -291,6 +297,10 @@ class DramaStudioWindow(QDialog):
         self.script_info.setObjectName("Caption")
         imp.addWidget(self.script_info)
         cv.addLayout(imp)
+        self.import_hint = QLabel(tokens.IMPORT_STORYBOARD_HINT)
+        self.import_hint.setObjectName("Caption")
+        self.import_hint.setWordWrap(True)
+        cv.addWidget(self.import_hint)
         lv.addWidget(card)
 
         scroll = QScrollArea(self)
@@ -548,7 +558,38 @@ class DramaStudioWindow(QDialog):
                         self._studio_action_by_label[label] = b
                 g.addWidget(b, i // 3, i % 3)
             p.layout().addLayout(g)
+            if group == "流程配置":
+                self._build_flow_feedback(p.layout())
             hv.addWidget(p)
+
+    def _build_flow_feedback(self, group_layout):
+        """窗口「流程配置」分组下的同名可见控件。
+
+        DramaPage 的 _refresh_flow_status / _sync_flow_remote / _reset_flow
+        原来只改 headless 引擎里看不见的 flow_* 控件，用户点「刷新流程状态」
+        会判为没反应。这里按同名同类型补齐后，bridge_engine 自动把这些属性
+        覆盖到引擎上，反馈直接上屏；不复制任何业务方法。
+        """
+        self.flow_status_label = QLabel("")
+        self.flow_status_label.setObjectName("Caption")
+        self.flow_status_label.setWordWrap(True)
+        group_layout.addWidget(self.flow_status_label)
+        self.flow_counts_label = QLabel("")
+        self.flow_counts_label.setObjectName("Caption")
+        self.flow_counts_label.setWordWrap(True)
+        group_layout.addWidget(self.flow_counts_label)
+        self.flow_remote_box = QCheckBox("允许从更新源同步流程配置")
+        self.flow_remote_box.setToolTip(
+            "默认关闭；只有打开后点「立即同步」才会向更新源同源目录发一次 GET")
+        group_layout.addWidget(self.flow_remote_box)
+        frow = QHBoxLayout()
+        self.flow_sync_btn = QPushButton("立即同步")
+        self.flow_sync_btn.setObjectName("Ghost")
+        self.flow_reset_btn = QPushButton("恢复默认")
+        frow.addWidget(self.flow_sync_btn)
+        frow.addWidget(self.flow_reset_btn)
+        frow.addStretch(1)
+        group_layout.addLayout(frow)
 
     # ── 右栏：9 out-tab ─────────────────────────────────────────
     def _build_right(self, rv: QVBoxLayout):
@@ -729,6 +770,13 @@ class DramaStudioWindow(QDialog):
     # ── 桥接后的设置回填与接线 ──────────────────────────────────
     def _load_settings_into_controls(self):
         """调引擎既有的只读加载方法，把 ctx.settings 灌进新窗口控件。"""
+        # 桥接后 engine.flow_remote_box 就是本窗口控件；与引擎构造期同样的
+        # 取值口径先对齐一次，接线在 _wire_actions 之后，不会误触发回调。
+        try:
+            self.flow_remote_box.setChecked(
+                self.ctx.settings.get(drama_flow.REMOTE_ENABLED_KEY) is True)
+        except Exception:                                      # noqa: BLE001
+            pass
         for name in ("_load_image_settings", "_load_video_settings",
                      "_load_voice_settings", "_load_scheme",
                      "_refresh_ai_key_edit", "_on_count_mode",
@@ -745,12 +793,35 @@ class DramaStudioWindow(QDialog):
 
     def _wire_actions(self):
         on_err = lambda msg: self.engine._report_error(msg)   # noqa: E731
+        panel_slots = {l: name for l, name, _m, _why in tokens.PANEL_WIRING}
         for label, method, arg, _group in tokens.ACTIONS:
             btn = self._action_by_label.get(label)
             if btn is None:
                 continue
-            connect_action(btn, self.engine, method, arg, label=label)
+            if label in panel_slots:
+                # 面板 / 反馈由窗口层补齐，槽内部仍调 panel 映射里的引擎真方法。
+                connect_studio(btn, self, panel_slots[label], label=label)
+            else:
+                connect_action(btn, self.engine, method, arg, label=label)
             self.action_buttons.append(btn)
+        imp_btn = self._action_by_label.get("导入分镜")
+        if imp_btn is not None:
+            imp_btn.setToolTip(tokens.IMPORT_STORYBOARD_HINT)
+
+        # 「流程配置」分组补的可见控件：接线一律 connect_guarded，
+        # 槽直接调引擎既有方法，不在这里复制业务流程。
+        connect_guarded(self.flow_remote_box.toggled,
+                        lambda *_a: self.engine._set_flow_remote(
+                            self.flow_remote_box.isChecked()),
+                        on_error=on_err, label="流程配置同步开关")
+        connect_guarded(self.flow_sync_btn.clicked,
+                        lambda *_a: self.engine._sync_flow_remote(),
+                        on_error=on_err, label="立即同步流程配置")
+        connect_guarded(self.flow_reset_btn.clicked,
+                        lambda *_a: self.engine._reset_flow(),
+                        on_error=on_err, label="恢复默认流程配置")
+        self.action_buttons += [self.flow_remote_box, self.flow_sync_btn,
+                                self.flow_reset_btn]
         for label, name, _group, _note in tokens.STUDIO_ACTIONS:
             btn = self._studio_action_by_label.get(label)
             if btn is None:
@@ -1035,11 +1106,177 @@ class DramaStudioWindow(QDialog):
         self._load_settings_into_controls()
         self._show_toast("配置已保存，参数区已同步")
 
+    # ── 流程配置反馈 / 一键全流程双栏面板 ────────────────────────
+    def _studio_refresh_flow_status(self):
+        """「刷新流程状态」：引擎真方法 + 三处可见反馈，杜绝「点了没反应」。"""
+        self.engine._refresh_flow_status()
+        head = (self.flow_status_label.text().strip().splitlines() or [""])[0]
+        text = f"流程状态已刷新：{head[:60]}"
+        self.studio_status.setText(text)
+        append_log_safe(self.studio_log, f"[流程配置] {text}")
+        self._show_toast("流程状态已刷新")
+
+    def _studio_auto_flow(self):
+        """「一键全流程」→ 晨星双栏面板 → 引擎既有 _run_auto_flow 真实路径。"""
+        dlg = StudioAutoFlowDialog(self)
+        try:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            extras = dlg.extras()
+        finally:
+            dlg.deleteLater()
+        # _run_auto_flow 内部只认模块级 _AutoFlowDialog 工厂；在**本次同步调用**
+        # 的作用域内换成已确认面板的结果对象，finally 立即还原。不重写流程编排、
+        # 不复制第三方模型名 / 接口地址、不引入新配置键。
+        from gui_qt.pages import drama_page as dp
+        original = dp._AutoFlowDialog
+        dp._AutoFlowDialog = lambda *_a: _AutoFlowPanelResult(extras)
+        try:
+            self.engine._run_auto_flow()
+        finally:
+            dp._AutoFlowDialog = original
+
     # ── 关闭：不做全局事件过滤器 / 不留跨生命周期回调 ──────────
     def closeEvent(self, e):                                  # noqa: N802
         self._pulse_timer.stop()
         self._toast_timer.stop()
         super().closeEvent(e)
+
+
+class StudioAutoFlowDialog(QDialog):
+    """一键全流程的晨星式双栏配置面板（窗口层，只做配置，不新写业务逻辑）。
+
+    对标 index.html:509 `.cx-pipe-body grid 1fr 1fr`：
+      · 左 .cx-pipe-row：基础步骤固定，3 个可选步骤取
+        `_AutoFlowDialog.extras` 的既有语义（video / voice / clip）；
+      · 右 .cx-pipe-field：镜像工作台既有控件（dur_box / retry_spin /
+        prefix_edit / suffix_edit），不引入任何新配置键。
+    点「开始」把右栏写回工作台控件后 accept()，`extras()` 交给引擎既有的
+    `_run_auto_flow()` 消费，参数联动与流程编排全走工程原有回调。
+    """
+
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.studio = studio
+        self.setObjectName("SubWindow")
+        self.setWindowTitle("一键全流程 · 步骤与参数")
+        self.resize(760, 460)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(10)
+        tip = QLabel("基础步骤总会跑：分镜 → 出图 → 宫格 → 导出。"
+                     "左栏勾选继续往下跑的步骤，右栏参数直接改工作台的既有控件。")
+        tip.setObjectName("Caption")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        body = QGridLayout()
+        body.setHorizontalSpacing(14)
+        body.setColumnStretch(0, 1)
+        body.setColumnStretch(1, 1)
+        self.step_column = QFrame(self)
+        self.step_column.setObjectName("StudioGroup")
+        self.field_column = QFrame(self)
+        self.field_column.setObjectName("StudioGroup")
+        sl = QVBoxLayout(self.step_column)
+        fl = QVBoxLayout(self.field_column)
+        sl.setSpacing(7)
+        fl.setSpacing(7)
+        head_l = QLabel("步骤（左栏）")
+        head_l.setObjectName("H2")
+        head_r = QLabel("参数（右栏）")
+        head_r.setObjectName("H2")
+        sl.addWidget(head_l)
+        fl.addWidget(head_r)
+        body.addWidget(self.step_column, 0, 0)
+        body.addWidget(self.field_column, 0, 1)
+        root.addLayout(body, 1)
+
+        for name in tokens.AUTO_FLOW_BASE_STEPS:
+            fixed = QCheckBox(name + "（基础步骤）")
+            fixed.setChecked(True)
+            fixed.setEnabled(False)
+            sl.addWidget(fixed)
+        self.step_boxes: dict[str, QCheckBox] = {}
+        for key, text in tokens.AUTO_FLOW_EXTRAS:
+            box = QCheckBox(text)
+            box.setToolTip("与「一键全流程」既有可选步骤同语义")
+            self.step_boxes[key] = box
+            sl.addWidget(box)
+        sl.addStretch(1)
+        connect_guarded(self.step_boxes["clip"].toggled,
+                        lambda *_a: self.step_boxes["video"].setChecked(True)
+                        if self.step_boxes["clip"].isChecked() else None,
+                        label="合成步骤联动")
+
+        self.sec_box = QComboBox()
+        for i in range(studio.dur_box.count()):
+            self.sec_box.addItem(studio.dur_box.itemText(i),
+                                 studio.dur_box.itemData(i))
+        idx = self.sec_box.findData(studio.dur_box.currentData())
+        self.sec_box.setCurrentIndex(idx if idx >= 0 else 0)
+        fl.addLayout(_field("每段时长", self.sec_box))
+        self.retry_spin = QSpinBox()
+        self.retry_spin.setRange(0, 3)
+        self.retry_spin.setValue(studio.retry_spin.value())
+        fl.addLayout(_field("失败重试", self.retry_spin))
+        self.field_prefix_edit = QLineEdit(studio.prefix_edit.text())
+        self.field_prefix_edit.setPlaceholderText("可选：视频提示词前缀")
+        self.field_suffix_edit = QLineEdit(studio.suffix_edit.text())
+        self.field_suffix_edit.setPlaceholderText("可选：视频提示词后缀")
+        fl.addLayout(_field("提示词前缀", self.field_prefix_edit))
+        fl.addLayout(_field("提示词后缀", self.field_suffix_edit))
+        note = QLabel("右侧改动随「开始」写回工作台参数区，"
+                      "由工作台既有的参数联动回调生效；不另存配置。")
+        note.setObjectName("Caption")
+        note.setWordWrap(True)
+        fl.addWidget(note)
+        fl.addStretch(1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("Ghost")
+        connect_guarded(cancel.clicked, lambda *_a: self.reject(),
+                        label="取消一键全流程")
+        btns.addWidget(cancel)
+        ok = QPushButton("开始")
+        ok.setObjectName("Primary")
+        ok.setDefault(True)
+        connect_guarded(ok.clicked, lambda *_a: self._on_start(),
+                        label="开始一键全流程")
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+    def _on_start(self):
+        self.apply_params()
+        self.accept()
+
+    def apply_params(self):
+        """把右栏镜像值写回工作台既有控件（触发原有参数联动回调）。"""
+        idx = self.studio.dur_box.findData(self.sec_box.currentData())
+        if idx >= 0:
+            self.studio.dur_box.setCurrentIndex(idx)
+        self.studio.retry_spin.setValue(self.retry_spin.value())
+        self.studio.prefix_edit.setText(self.field_prefix_edit.text())
+        self.studio.suffix_edit.setText(self.field_suffix_edit.text())
+
+    def extras(self) -> dict:
+        """与 _AutoFlowDialog.extras() 完全同形，供引擎真实流程消费。"""
+        return {key: box.isChecked() for key, box in self.step_boxes.items()}
+
+
+class _AutoFlowPanelResult:
+    """把已确认双栏面板的 extras 喂给 engine 既有 _run_auto_flow 的最小适配。"""
+
+    def __init__(self, extras):
+        self._extras = dict(extras)
+
+    def exec(self):
+        return QDialog.DialogCode.Accepted
+
+    def extras(self) -> dict:
+        return dict(self._extras)
 
 
 def append_log_safe(te, text: str) -> None:
