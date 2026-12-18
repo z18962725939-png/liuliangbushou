@@ -1,5 +1,5 @@
 ﻿#define MyAppName "流量捕手"
-#define MyAppVersion "1.34.3"
+#define MyAppVersion "1.34.4"
 #define MyAppPublisher "流量捕手工作室"
 #define MyAppExeName "流量捕手.exe"
 

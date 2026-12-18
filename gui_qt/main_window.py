@@ -11,6 +11,8 @@ from gui_qt.guide_dialog import open_guide
 from gui_qt.subwindow import SubWindow
 from gui_qt.icons import group_caret_icon, help_icon, logo_icon, nav_icon
 from gui_qt.pages._base import AppContext, connect_guarded
+# 后台常驻：系统托盘。构造失败静默降级，不影响主窗口。
+from gui_qt.tray import TrayManager
 # >>> PAGE-REGISTRY BEGIN page_imports >>>
 from gui_qt.pages.home_page import HomePage
 from gui_qt.pages.script_page import ScriptPage
@@ -627,6 +629,33 @@ class MainWindow(FramelessWindowMixin, QMainWindow):
         self._log_start = self._log_size()
         self._build_ui()
         self._refresh_nav_icons()
+        # ★ 后台常驻：× 关闭 = 隐藏到托盘，进程留在右下角。
+        #   托盘不可用（离屏/无桌面/构造异常）一律静默降级，主窗口照常工作。
+        self._tray = None
+        try:
+            self._tray = TrayManager(self, self.ctx, on_quit=self._quit_from_tray)
+        except Exception:                                    # noqa: BLE001
+            self._tray = None
+
+    # ------------------------------------------------------------ 系统托盘
+    def closeEvent(self, e):                                 # noqa: N802
+        """右上角 × / 标题栏关闭 → 隐藏到托盘；托盘不可用才真退出。"""
+        tray = getattr(self, "_tray", None)
+        if tray is not None and tray.is_tray_supported():
+            e.ignore()
+            tray.hide_to_tray()
+            return
+        super().closeEvent(e)
+
+    def _quit_from_tray(self):
+        """托盘菜单「退出」：绕开 closeEvent，否则会被再次拦成隐藏。"""
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            try:
+                tray.shutdown()
+            except Exception:                                # noqa: BLE001
+                pass
+        QApplication.quit()
 
     @staticmethod
     def _log_size():
