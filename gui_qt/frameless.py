@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSlider,
@@ -688,17 +688,120 @@ class FramelessWindowMixin:
         except Exception:
             return False
 
+    def _fm_is_iconic_native(self) -> bool | None:
+        """Windows 原生 IsIconic；非 Windows / 句柄无效 / 异常返回 None。
+
+        打包态实测 Qt.isMinimized() 假阴（False）而原生 IsIconic=1，
+        所以首屏纠正必须以此为准，Qt 只作补充/非 Windows 回退。
+        """
+        if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            hwnd = int(self.winId())
+            if not hwnd:
+                return None
+            # 不改 WinDLL 共享函数的 argtypes/restype，避免影响其它模块。
+            return bool(ctypes.windll.user32.IsIconic(wintypes.HWND(hwnd)))
+        except Exception:
+            return None
+
+    def _fm_window_rect_native(self) -> tuple[int, int, int, int] | None:
+        """原生 GetWindowRect；用于验证窗口已离开 (-32000,-32000)。"""
+        if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _RECT(ctypes.Structure):
+                _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                            ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+            hwnd = int(self.winId())
+            if not hwnd:
+                return None
+            rect = _RECT()
+            # 不设 argtypes：别把私有 _RECT 结构钉到共享 WinDLL 函数上，
+            # 否则其它模块用自己的 RECT 调 GetWindowRect 会 ArgumentError。
+            if not ctypes.windll.user32.GetWindowRect(
+                    wintypes.HWND(hwnd), ctypes.byref(rect)):
+                return None
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        except Exception:
+            return None
+
+    def _fm_restore_native(self) -> None:
+        """showNormal + 原生 SWP_SHOWWINDOW，确保离开最小化/离屏坐标。"""
+        try:
+            self.showNormal()
+        except Exception:
+            pass
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            # HWND_TOP=0；SWP_NOSIZE|SWP_NOMOVE|SWP_SHOWWINDOW = 0x0001|0x0002|0x0040
+            ctypes.windll.user32.SetWindowPos(
+                wintypes.HWND(hwnd), wintypes.HWND(0), 0, 0, 0, 0, 0x0043)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _fm_offscreen_rect(rect: tuple[int, int, int, int] | None) -> bool:
+        """最小化窗口的典型坐标：左上角 -32000 附近。"""
+        return rect is not None and rect[0] <= -30000 and rect[1] <= -30000
+
+    def _fm_delayed_iconic_check(self) -> None:
+        """打包态 DWM 可能异步重新最小化；有界重试（最多 3 次），绝不循环。"""
+        try:
+            native = self._fm_is_iconic_native()
+            iconic = native if native is not None else bool(self.isMinimized())
+            offscreen = self._fm_offscreen_rect(self._fm_window_rect_native())
+            if not iconic and not offscreen:
+                return
+            retries = int(getattr(self, "_fm_iconic_retries", 0)) + 1
+            if retries > 3:
+                return
+            self._fm_iconic_retries = retries
+            self._fm_restore_native()
+            QTimer.singleShot(100, self._fm_delayed_iconic_check)
+        except Exception:
+            pass
+
+    def _fm_check_first_show_iconic(self) -> None:
+        """首屏自检：原生 IsIconic + Qt 状态任一为最小化就纠正，并读回验证。"""
+        native = self._fm_is_iconic_native()
+        qt = bool(self.isMinimized())
+        iconic = qt if native is None else (native or qt)
+        if not iconic and not self._fm_offscreen_rect(self._fm_window_rect_native()):
+            return
+        self._fm_restore_native()
+        native_still = self._fm_is_iconic_native()
+        qt_still = bool(self.isMinimized())
+        still = qt_still if native_still is None else (native_still or qt_still)
+        rect_bad = self._fm_offscreen_rect(self._fm_window_rect_native())
+        if still or rect_bad:
+            self._fm_restore_native()       # 二次纠正
+            self._fm_iconic_retries = 0
+            QTimer.singleShot(100, self._fm_delayed_iconic_check)
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         try:
             if getattr(self, "_fm_first_show_pending", False):
                 self._fm_first_show_pending = False
-                # 真机 P0（Win10 19045）：Frameless 首屏带 WS_MINIMIZE 时
-                # 窗口缩到 (-32000,-32000)，IsIconic=1，用户以为「卡死」。
-                # 只在首次 show 纠正，之后用户主动最小化不再被覆盖。
-                if self.isMinimized():
-                    self.showNormal()
+                # 真机 P0（第三次复现）：打包态 Qt.isMinimized() 假阴，
+                # 必须用原生 IsIconic + 离屏坐标判定；只纠正首次 show。
                 self._fm_ensure_taskbar_style()
+                self._fm_check_first_show_iconic()
         except Exception:
             pass
         try:

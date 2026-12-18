@@ -27,6 +27,7 @@ HT_CLIENT=1 来自 winuser.h，不引用实现里的常量。
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -40,7 +41,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent, QShowEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMainWindow, QToolButton, QWidget  # noqa: E402
 
 import gui_qt.frameless as frameless_module  # noqa: E402
@@ -161,7 +162,6 @@ def main() -> int:
     if (sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
             and int(win.winId()) > 1):
         try:
-            import ctypes
             from ctypes import wintypes
             u32 = ctypes.windll.user32
             get_long = getattr(u32, "GetWindowLongPtrW", None) or u32.GetWindowLongW
@@ -283,6 +283,30 @@ print("CHILD_WINDOWS_OK")
     chk("三个 MainWindow del+gc 子进程正常退出",
         child.returncode == 0 and "CHILD_WINDOWS_OK" in child.stdout,
         f"exit={child.returncode} out={child.stdout.strip()[-60:]} err={child.stderr.strip()[-100:]}")
+
+    # 打包态 P0（第三次复现）：Qt.isMinimized() 假阴，原生 IsIconic=1
+    # 必须触发 showNormal —— 这条能抓住「只看 Qt 状态」的回归。
+    iconic_win = FramelessMain()
+    iconic_win.init_frameless()
+    restored: list[bool] = []
+    with mock.patch.object(iconic_win, "winId", return_value=987654), \
+            mock.patch.object(ctypes.windll.user32, "IsIconic", return_value=1), \
+            mock.patch.object(iconic_win, "showNormal",
+                              side_effect=lambda: restored.append(True)):
+        iconic_win.showEvent(QShowEvent())
+    chk("原生 IsIconic=1 触发 showNormal（Qt 假阴回归）",
+        len(restored) >= 1, f"showNormal 调用 {len(restored)} 次")
+
+    # 非 Windows 回退仍用 Qt.isMinimized()，同样必须纠正。
+    fallback = FramelessMain()
+    fallback.init_frameless()
+    fb_restored: list[bool] = []
+    with mock.patch.object(frameless_module.sys, "platform", "linux"), \
+            mock.patch.object(fallback, "isMinimized", return_value=True), \
+            mock.patch.object(fallback, "showNormal",
+                              side_effect=lambda: fb_restored.append(True)):
+        fallback.showEvent(QShowEvent())
+    chk("非 Windows 用 Qt.isMinimized 回退纠正", len(fb_restored) >= 1)
 
     # 真机 P0 性能回归：2323 个控件量级下 is_drag_area 必须 O(1)。
     # 旧实现每次 findChildren 全树 + 字符串规范化，实测单次 465.6ms。
