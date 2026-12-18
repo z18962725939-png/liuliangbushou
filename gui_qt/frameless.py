@@ -115,6 +115,8 @@ _WS_EX_APPWINDOW = 0x00040000
 _GWL_EXSTYLE = -20
 # SetWindowPos：只触发非客户区/样式刷新，不动位置、尺寸、Z 序、激活态。
 _SWP_FRAME_REFRESH = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
+# 首屏后兜底检查点（毫秒）：竞争是「先正常后被异步最小化」，必须查到最后一点。
+_FM_ICONIC_CHECK_DELAYS = (300, 800, 1500)
 _MOUSE_EVENT_TYPES = frozenset({
     QEvent.MouseButtonPress,
     QEvent.MouseButtonDblClick,
@@ -247,6 +249,7 @@ class FramelessWindowMixin:
         self._fm_resize_origin_geom = QRect()
         self._fm_corner_pending = True
         self._fm_first_show_pending = True   # 只在首次 show 纠正异常最小化态
+        self._fm_startup_guard_active = True # 用户主动最小化/托盘 hide 后置 False
         self._fm_hit_dirty = True             # 命中矩形缓存脏标记（惰性重建）
         self._fm_drag_rects: tuple[QRect, ...] = ()
         self._fm_button_rects: tuple[QRect, ...] = ()
@@ -762,39 +765,56 @@ class FramelessWindowMixin:
         """最小化窗口的典型坐标：左上角 -32000 附近。"""
         return rect is not None and rect[0] <= -30000 and rect[1] <= -30000
 
-    def _fm_delayed_iconic_check(self) -> None:
-        """打包态 DWM 可能异步重新最小化；有界重试（最多 3 次），绝不循环。"""
+    def _fm_delayed_iconic_check(self, step: int = 0) -> None:
+        """首屏后的三级兜底（300/800/1500ms）。
+
+        竞争形态是「先正常、后被异步最小化」，所以即使本次检查正常，也必须
+        继续排到最后一个时间点做最终确认；最多 3 次，绝不无限循环。
+        用户主动最小化 / 托盘 hide() 会把 startup guard 置 False，不再纠正。
+        """
         try:
+            if not getattr(self, "_fm_startup_guard_active", False):
+                return
+            delays = _FM_ICONIC_CHECK_DELAYS
+            if step < 0 or step >= len(delays):
+                return
             native = self._fm_is_iconic_native()
-            iconic = native if native is not None else bool(self.isMinimized())
+            qt = bool(self.isMinimized())
+            iconic = qt if native is None else (native or qt)
             offscreen = self._fm_offscreen_rect(self._fm_window_rect_native())
-            if not iconic and not offscreen:
-                return
-            retries = int(getattr(self, "_fm_iconic_retries", 0)) + 1
-            if retries > 3:
-                return
-            self._fm_iconic_retries = retries
-            self._fm_restore_native()
-            QTimer.singleShot(100, self._fm_delayed_iconic_check)
+            if iconic or offscreen:
+                self._fm_restore_native()
+                # 每次纠正都读回验证；仍异常再补一次。
+                native2 = self._fm_is_iconic_native()
+                qt2 = bool(self.isMinimized())
+                still = qt2 if native2 is None else (native2 or qt2)
+                if still or self._fm_offscreen_rect(self._fm_window_rect_native()):
+                    self._fm_restore_native()
+            if step + 1 < len(delays):                # 无条件推进到最终确认
+                nxt = step + 1
+                QTimer.singleShot(delays[nxt], lambda s=nxt: self._fm_delayed_iconic_check(s))
         except Exception:
             pass
 
     def _fm_check_first_show_iconic(self) -> None:
-        """首屏自检：原生 IsIconic + Qt 状态任一为最小化就纠正，并读回验证。"""
+        """首屏自检 + 无条件启动 300/800/1500ms 三级延迟兜底。"""
         native = self._fm_is_iconic_native()
         qt = bool(self.isMinimized())
         iconic = qt if native is None else (native or qt)
-        if not iconic and not self._fm_offscreen_rect(self._fm_window_rect_native()):
-            return
-        self._fm_restore_native()
-        native_still = self._fm_is_iconic_native()
-        qt_still = bool(self.isMinimized())
-        still = qt_still if native_still is None else (native_still or qt_still)
-        rect_bad = self._fm_offscreen_rect(self._fm_window_rect_native())
-        if still or rect_bad:
-            self._fm_restore_native()       # 二次纠正
-            self._fm_iconic_retries = 0
-            QTimer.singleShot(100, self._fm_delayed_iconic_check)
+        if iconic or self._fm_offscreen_rect(self._fm_window_rect_native()):
+            self._fm_restore_native()
+            native_still = self._fm_is_iconic_native()
+            qt_still = bool(self.isMinimized())
+            still = qt_still if native_still is None else (native_still or qt_still)
+            if still or self._fm_offscreen_rect(self._fm_window_rect_native()):
+                self._fm_restore_native()       # 二次纠正
+        # 竞争可能在首屏检查之后才发生，必须排延迟序列（含最终确认）。
+        self._fm_startup_guard_active = True
+        try:
+            QTimer.singleShot(_FM_ICONIC_CHECK_DELAYS[0],
+                              lambda: self._fm_delayed_iconic_check(0))
+        except Exception:
+            pass
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -816,11 +836,17 @@ class FramelessWindowMixin:
 
     # ---------- 窗口按钮原语 ----------
     def minimize_window(self) -> bool:
+        self._fm_startup_guard_active = False   # 用户主动最小化，兜底不再纠正
         try:
             self.showMinimized()
             return True
         except Exception:
             return False
+
+    def hideEvent(self, event) -> None:
+        """托盘 hide() 属于用户意图，关闭首屏兜底，避免把隐藏窗口拉回来。"""
+        self._fm_startup_guard_active = False
+        super().hideEvent(event)
 
     def toggle_maximize(self) -> bool:
         try:

@@ -320,6 +320,40 @@ print("CHILD_WINDOWS_OK")
         fallback.showEvent(QShowEvent())
     chk("非 Windows 用 Qt.isMinimized 回退纠正", len(fb_restored) >= 1)
 
+    # 时序竞争 P0：兜底必须排 300/800/1500ms 三级，且最后一点仍做确认。
+    seq_win = FramelessMain()
+    seq_win.init_frameless()
+    seq_win._fm_first_show_pending = False   # 隔离：不让 showNormal 再触发一次首屏流程
+    delays: list[int] = []
+    callbacks: list = []
+    with mock.patch.object(frameless_module.QTimer, "singleShot",
+                           side_effect=lambda ms, cb: (delays.append(int(ms)),
+                                                       callbacks.append(cb))), \
+            mock.patch.object(seq_win, "winId", return_value=987656), \
+            mock.patch.object(ctypes.windll.user32, "IsIconic", return_value=1):
+        seq_win._fm_check_first_show_iconic()
+        while callbacks:
+            callbacks.pop(0)()
+    chk("延迟兜底序列包含 300/800/1500ms 三个时间点",
+        delays[:3] == [300, 800, 1500], f"delays={delays}")
+
+    final_win = FramelessMain()
+    final_win.init_frameless()
+    final_win._fm_first_show_pending = False
+    final_calls: list[int] = []
+    final_cbs: list = []
+    # 前两次正常、最后 1500ms 才被异步最小化 —— 旧「异常才排下一次」会漏掉。
+    with mock.patch.object(final_win, "_fm_is_iconic_native", side_effect=[0, 0, 1, 1]), \
+            mock.patch.object(ctypes.windll.user32, "ShowWindow",
+                              side_effect=lambda _h, cmd: final_calls.append(int(cmd))), \
+            mock.patch.object(frameless_module.QTimer, "singleShot",
+                              side_effect=lambda _ms, cb: final_cbs.append(cb)):
+        final_win._fm_check_first_show_iconic()
+        while final_cbs:
+            final_cbs.pop(0)()
+    chk("1500ms 最终确认能纠正异步最小化", final_calls == [9, 9],
+        f"ShowWindow cmd={final_calls}")
+
     # 真机 P0 性能回归：2323 个控件量级下 is_drag_area 必须 O(1)。
     # 旧实现每次 findChildren 全树 + 字符串规范化，实测单次 465.6ms。
     from gui_qt.pages._base import AppContext  # noqa: E402
