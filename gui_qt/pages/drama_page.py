@@ -120,11 +120,17 @@ _FLOW_CODE_TO_KEY = {
     "S09": "video", "S11": "concat",
 }
 _FLOW_SOURCES = ("本地默认", "远程下发", "客户模板")
+# (显示名, 三个设置键, 与现有端点一致的相对路径)；路径只用于只读候选结论，
+# 不写死域名、不改真实生图 / 生视频 / 配音的请求拼接。
 _RELAY_SPECS = (
-    ("生图中转", (dimg.KEY_BASE, dimg.KEY_MODEL, dimg.KEY_KEY)),
-    ("生视频中转", (dvid.KEY_BASE, dvid.KEY_MODEL, dvid.KEY_KEY)),
-    ("配音中转", (dvoc.KEY_BASE, dvoc.KEY_MODEL, dvoc.KEY_KEY)),
+    ("生图中转", (dimg.KEY_BASE, dimg.KEY_MODEL, dimg.KEY_KEY),
+     "images/generations"),
+    ("生视频中转", (dvid.KEY_BASE, dvid.KEY_MODEL, dvid.KEY_KEY), "videos"),
+    ("配音中转", (dvoc.KEY_BASE, dvoc.KEY_MODEL, dvoc.KEY_KEY), "audio/speech"),
 )
+# refresh_remote 会 in-place 写这三个键，后台任务只带回它们，不回写整个 settings。
+_FLOW_STATUS_KEYS = ("drama_flow_version", "drama_flow_updated_at",
+                      "drama_flow_last_error")
 # 额度/鉴权类错误只给链接式引导，不内置任何收款能力。
 _QUOTA_GUIDE = (
     "额度/鉴权类错误不再自动重试：请到所用平台的官网检查 Key 与余额"
@@ -197,6 +203,13 @@ def flow_status_text(status) -> str:
             f"/ 同步 {remote} / 最近错误 {error}")
 
 
+def flow_counts_text(flow) -> str:
+    """流程配置卡里的模板 / 方案条数（两个提取器的可见消费）。"""
+    specs = drama_flow.prompt_specs_from_flow(flow)
+    schemes = drama_flow.prompt_schemes_from_flow(flow)
+    return f"模板 {len(specs)} 条 / 方案 {len(schemes)} 套"
+
+
 def _output_dir_probe(base) -> tuple[str, bool]:
     """只读算输出目录与可写性：不 mkdir、不写文件、不起进程。"""
     try:
@@ -219,12 +232,19 @@ def chain_check_lines(settings, probes) -> list[str]:
     flags.append(bool(n_keys))
     lines.append("· AI 引擎 Key：" + (f"已填（{n_keys} 个引擎）" if n_keys
                                     else "未填（geo_api_keys 为空）"))
-    for label, names in _RELAY_SPECS:
+    candidates: list[str] = []
+    for label, names, path in _RELAY_SPECS:
         missing = [k for k in names if not str(s.get(k) or "").strip()]
         flags.append(not missing)
         lines.append(f"· {label}："
                      + (f"未填（缺 {', '.join(missing)}）" if missing
                         else "已填（地址 / 模型 / Key）"))
+        # 只把客户自己填的单一 base 补成直拼与 /v1 两套候选，纯展示不请求。
+        urls = drama_net.candidate_urls(str(s.get(names[0]) or "").strip(), path)
+        short = label.replace("中转", "")
+        candidates.append(
+            f"· {short}候选（只读，{len(urls)} 条）：" +
+            (" / ".join(urls) if urls else "未配置接口地址，不会发起请求"))
     ff = str(p.get("ffmpeg") or "").strip()
     flags.append(bool(ff))
     lines.append("· ffmpeg：" + (f"可用（{ff}）" if ff else
@@ -238,6 +258,7 @@ def chain_check_lines(settings, probes) -> list[str]:
     flags.append(writable)
     lines.append(f"· 输出目录：{outdir or '未取得'} · "
                  + ("可写" if writable else "不可写"))
+    lines.extend(candidates)
     lines.append(f"链路自检：{sum(flags)}/{len(flags)} 项就绪"
                  "（只读检查，未发起任何网络请求）")
     return lines
@@ -628,7 +649,7 @@ class DramaPage(QWidget):
     def _log_stage_timer(self, name: str):
         """阶段耗时只在完成/失败回调里追加一行 log，不改线程模型。"""
         timer = getattr(self, "_stage_timers", {}).pop(name, None)
-        if timer is not None:
+        if timer is not None and timer.name == name:   # 核对阶段名，杜绝串档
             append_log(self.log, f"[耗时] {timer.report()}")
 
     def _refresh_stage_labels(self):
@@ -648,6 +669,8 @@ class DramaPage(QWidget):
             self.flow_status_label.setText(
                 flow_status_text(drama_flow.flow_status(self.ctx.settings)))
         self._flow = drama_flow.load_flow(self.ctx.settings)
+        if hasattr(self, "flow_counts_label"):
+            self.flow_counts_label.setText(flow_counts_text(self._flow))
         self._step_view = _flow_step_view(drama_flow.steps_from_flow(self._flow))
         for key, info in self._step_view.items():
             btn = getattr(self, "_step_labels", {}).get(key)
@@ -674,12 +697,47 @@ class DramaPage(QWidget):
             append_log(self.log, f"[流程配置] {text}")
             self._refresh_flow_status()
             return
-        ok, reason, _data = drama_flow.refresh_remote(self.ctx.settings)
+        # 单次 GET 可能累计十几秒，绝不留在 GUI 线程；settings 只能传浅拷贝，
+        # 因为核心层会 in-place 写状态键，交原 dict 给后台线程有竞态风险。
+        self.flow_sync_btn.setEnabled(False)
+        self.status.setText("正在后台从更新源同步流程配置…")
+        append_log(self.log, "[流程配置] 已在后台发起一次同源规则 JSON 拉取")
+
+        snap = dict(self.ctx.settings)
+
+        def job(_w):
+            ok, reason, _data = drama_flow.refresh_remote(snap)
+            return ok, reason, {k: snap.get(k) for k in _FLOW_STATUS_KEYS}
+
+        w = Worker(job)
+        connect_guarded(w.done, self._on_flow_sync_done,
+                        label="流程配置同步完成")
+        connect_guarded(w.error, self._on_flow_sync_error,
+                        label="流程配置同步失败")
+        w.start()
+
+    def _on_flow_sync_done(self, ret):
+        """回到主线程：合并三个状态键、落盘、刷新、恢复按钮。"""
+        try:
+            ok, reason, state = ret
+        except Exception:                                   # noqa: BLE001
+            self._on_flow_sync_error("同步结果格式不对")
+            return
+        if isinstance(state, dict):
+            for key in _FLOW_STATUS_KEYS:
+                value = state.get(key)
+                if value is not None:      # 没写过这个键就别往配置里塞 None
+                    self.ctx.settings[key] = value
         self.ctx.save_settings()
+        self.flow_sync_btn.setEnabled(True)
         self._refresh_flow_status()
         self.status.mark("ok" if ok else "warn")
-        self.status.setText(reason)
+        self.status.setText(str(reason))
         append_log(self.log, f"[流程配置] {reason}")
+
+    def _on_flow_sync_error(self, msg):
+        self.flow_sync_btn.setEnabled(True)
+        self._report_error(msg)
 
     def _reset_flow(self):
         """只删规则缓存单文件 + 三个状态键，客户模板一个都不碰。"""
@@ -713,6 +771,11 @@ class DramaPage(QWidget):
         self.flow_status_label.setObjectName("Caption")
         self.flow_status_label.setWordWrap(True)
         fl.addWidget(self.flow_status_label)
+        self.flow_counts_label = QLabel(
+            flow_counts_text(self._flow) + "（方案要求仍用内置版本）")
+        self.flow_counts_label.setObjectName("Caption")
+        self.flow_counts_label.setWordWrap(True)
+        fl.addWidget(self.flow_counts_label)
 
         self.flow_remote_box = QCheckBox("允许从更新源同步流程配置")
         self.flow_remote_box.setToolTip(
@@ -1344,8 +1407,9 @@ class DramaPage(QWidget):
         r1 = QVBoxLayout()
         r1.setSpacing(10)
         self.scheme_box = QComboBox()
-        for _s in dsc.PROMPT_SCHEMES:
-            self.scheme_box.addItem(_s["name"], _s["key"])
+        # 方案名由流程配置提供，key / apply_scheme 行为不变；hint 仍取内置版本。
+        for _key, _s in drama_flow.prompt_schemes_from_flow(self._flow).items():
+            self.scheme_box.addItem(str(_s.get("name") or _key), _key)
         self.scheme_box.setFixedWidth(200)
         self.scheme_box.setToolTip(
             "换一套创作要求：与「提示词」里的模板叠加，不覆盖你改过的内容")
@@ -2616,7 +2680,6 @@ class DramaPage(QWidget):
     # ── 剧本 → 分镜：生成 ────────────────────────────────────
 
     def _run_script(self):
-        self._stage_timers["分镜"] = drama_net.StageTimer("分镜")
         if not require_feature(self, "drama", "剧本生成分镜"):
             return
         if self._script_busy:
@@ -2663,11 +2726,14 @@ class DramaPage(QWidget):
             prompts=self._run_prompts(),
             retries=int(self.retry_spin.value()),
         )
-        self._launch_script_task(
-            lambda on_prog: dsc.run_pipeline(
-                source, **args, progress=on_prog,
-                should_stop=lambda: self._script_stop),
-            "正在生成分镜…先改文本，再拉片，最后出英文提示词。")
+        # 校验全部通过、真正要起任务时才开始计时，早退不留陈旧 timer。
+        self._stage_timers["分镜"] = drama_net.StageTimer("分镜")
+        if not self._launch_script_task(
+                lambda on_prog: dsc.run_pipeline(
+                    source, **args, progress=on_prog,
+                    should_stop=lambda: self._script_stop),
+                "正在生成分镜…先改文本，再拉片，最后出英文提示词。"):
+            self._stage_timers.pop("分镜", None)
 
     def _prompt_overrides(self) -> dict:
         data = self.ctx.get_setting("drama_prompts", {}) or {}
@@ -2698,8 +2764,30 @@ class DramaPage(QWidget):
         self.scheme_hint_label.setVisible(bool(hint))
 
     def _run_prompts(self) -> dict:
-        """客户自定义模板 + 当前方案，一起交给流水线。"""
-        return dsc.apply_scheme(self._prompt_overrides(), self._current_scheme())
+        """模板基底来自流程配置，客户 drama_prompts 覆盖优先，再叠当前方案。
+
+        方案 hint 仍由 dsc.apply_scheme 取内置版本，远程缓存里的 hint 不参与
+        生成；本页只做「显示层 + 模板基底配置驱动」，不动真实请求链路。
+        """
+        base = drama_flow.prompt_specs_from_flow(self._flow)
+        overrides = self._prompt_overrides()
+        prompts: dict[str, dict] = {}
+        for key, spec in base.items():
+            if not isinstance(spec, dict):
+                continue
+            item = {"system": str(spec.get("system") or ""),
+                    "user": str(spec.get("user") or "")}
+            ov = overrides.get(key)
+            if isinstance(ov, dict):
+                for field in ("system", "user"):
+                    value = str(ov.get(field) or "")
+                    if value:
+                        item[field] = value
+            prompts[key] = item
+        for key, ov in overrides.items():        # 客户多出来的键也不丢
+            if key not in prompts and isinstance(ov, dict):
+                prompts[key] = dict(ov)
+        return dsc.apply_scheme(prompts, self._current_scheme())
 
     def _open_prompt_settings(self):
         dlg = _PromptSettingsDialog(self, self.ctx)
@@ -3369,7 +3457,6 @@ class DramaPage(QWidget):
         self._refresh_step_enabled()
 
     def _generate_images(self):
-        self._stage_timers["出图"] = drama_net.StageTimer("出图")
         if not require_feature(self, "drama", "剧本生成分镜"):
             return
         if self._img_busy:
@@ -3483,6 +3570,8 @@ class DramaPage(QWidget):
                 "stopped": self._img_stop,
             }
 
+        # 校验全部通过、真正要起任务时才开始计时，早退不留陈旧 timer。
+        self._stage_timers["出图"] = drama_net.StageTimer("出图")
         w = Worker(job)
         connect_guarded(w.progress, self._on_image_progress, label="出图进度")
         connect_guarded(w.item_done, self._on_image_item, label="出图分段")
@@ -3602,7 +3691,6 @@ class DramaPage(QWidget):
         return path if path.is_file() else None
 
     def _generate_videos(self):
-        self._stage_timers["生视频"] = drama_net.StageTimer("生视频")
         if not require_feature(self, "drama", "分镜生视频"):
             return
         if self._video_busy:
@@ -3703,6 +3791,8 @@ class DramaPage(QWidget):
                 "stopped": self._video_stop,
             }
 
+        # 校验全部通过、真正要起任务时才开始计时，早退不留陈旧 timer。
+        self._stage_timers["生视频"] = drama_net.StageTimer("生视频")
         w = Worker(job)
         connect_guarded(w.progress, self._on_video_progress, label="生视频进度")
         connect_guarded(w.done, self._on_video_done, label="生视频完成")
@@ -3773,7 +3863,6 @@ class DramaPage(QWidget):
 
     # ── 剧本 → 分镜：S12 按段配音 + 字幕 ──────────────────────
     def _generate_voice(self):
-        self._stage_timers["配音"] = drama_net.StageTimer("配音")
         if not require_feature(self, "drama", "分镜配音"):
             return
         if self._voice_busy:
@@ -3888,6 +3977,8 @@ class DramaPage(QWidget):
                 "stopped": self._voice_stop,
             }
 
+        # 校验全部通过、真正要起任务时才开始计时，早退不留陈旧 timer。
+        self._stage_timers["配音"] = drama_net.StageTimer("配音")
         w = Worker(job)
         connect_guarded(w.progress, self._on_voice_progress, label="配音进度")
         connect_guarded(w.done, self._on_voice_done, label="配音完成")

@@ -81,9 +81,6 @@ class _Log:
 class _Text:
     def __init__(self):
         self.value = ""
-
-    def __init__(self):
-        self.value = ""
         self.tooltip = ""
 
     def setText(self, text):
@@ -106,6 +103,45 @@ class _Ctx:
         return True
 
 
+class _Btn:
+    def __init__(self):
+        self.enabled = True
+
+    def setEnabled(self, on):
+        self.enabled = bool(on)
+
+
+class _Combo:
+    def __init__(self, key):
+        self.key = key
+
+    def currentData(self):
+        return self.key
+
+
+class _Sig:
+    def __init__(self):
+        self.slots: list = []
+
+    def connect(self, slot):
+        self.slots.append(slot)
+
+
+class _FakeWorker:
+    """只截获 job，不真起 QThread：验证接线与浅拷贝，不联网。"""
+    last = None
+
+    def __init__(self, fn, *args, **kwargs):
+        self.fn = fn
+        self.done = _Sig()
+        self.error = _Sig()
+        self.started = False
+        _FakeWorker.last = self
+
+    def start(self):
+        self.started = True
+
+
 class _FakeSelf:
     def __init__(self, settings=None):
         self.ctx = _Ctx(settings or {})
@@ -114,10 +150,39 @@ class _FakeSelf:
         self.work_status = _Text()
         self._work_status_text = "待运行"
         self._mode = "dark"
+        self.flow_sync_btn = _Btn()
+        self.refreshed = 0
+        self.errors: list[str] = []
 
     def _set_work_status(self, text, tone="idle"):
         self._work_status_text = text
         self.work_status.setText(str(text))
+
+    def _refresh_flow_status(self):
+        self.refreshed += 1
+
+    def _report_error(self, msg):
+        self.errors.append(str(msg))
+
+    def _on_flow_sync_done(self, ret):
+        dp.DramaPage._on_flow_sync_done(self, ret)
+
+    def _on_flow_sync_error(self, msg):
+        dp.DramaPage._on_flow_sync_error(self, msg)
+
+
+class _FakePrompts:
+    """只够跑 `_run_prompts`，不构造 QWidget。"""
+    def __init__(self, flow, overrides=None, scheme="default"):
+        self._flow = flow
+        self._overrides = overrides or {}
+        self.scheme_box = _Combo(scheme)
+
+    def _prompt_overrides(self):
+        return self._overrides
+
+    def _current_scheme(self):
+        return dp.DramaPage._current_scheme(self)
 
 
 def _custom_flow() -> dict:
@@ -244,7 +309,9 @@ def main() -> int:
     probes = {"ffmpeg": "C:/bin/ffmpeg.exe", "bundle": True,
               "output_dir": "C:/out/drama_script", "output_writable": True}
     lines = dp.chain_check_lines({}, probes)
-    chk("7 项检查 + 1 行结论", len(lines) == 8, str(len(lines)))
+    chk("7 项检查 + 3 行候选地址 + 1 行结论（11 行）",
+        len(lines) == 11 and sum(1 for x in lines if "候选（只读" in x) == 3,
+        str(len(lines)))
     chk("检查项覆盖 AI Key / 三套中转 / ffmpeg / 剪辑组件 / 输出目录",
         any("AI 引擎" in x for x in lines) and
         sum(1 for x in lines if "中转" in x) == 3 and
@@ -276,8 +343,8 @@ def main() -> int:
         any("不可写" in x for x in
             dp.chain_check_lines(full, dict(probes, output_writable=False))))
     chk("坏 settings/probes 不抛异常",
-        len(dp.chain_check_lines(None, None)) == 8 and
-        len(dp.chain_check_lines("bad", {"ffmpeg": 1})) == 8)
+        len(dp.chain_check_lines(None, None)) == 11 and
+        len(dp.chain_check_lines("bad", {"ffmpeg": 1})) == 11)
 
     print("\n== 6. _output_dir_probe 与 _run_link_check 只读零联网 ==")
     with tempfile.TemporaryDirectory() as tmp:
@@ -304,14 +371,14 @@ def main() -> int:
             ok = False
             print(f"   合规断言触发：{exc}")
     chk("_run_link_check 全程零联网 / 零写盘 / 零进程", ok)
-    chk("自检结果逐行写入 log", len(fake.log.lines) == 8,
+    chk("自检结果逐行写入 log", len(fake.log.lines) == 11,
         str(len(fake.log.lines)))
     chk("自检结论写入 work_status 与 status",
         "链路自检" in fake.work_status.value and
         "链路自检" in fake.status.value,
         fake.work_status.value)
-    chk("work_status 逐行挂 8 行结论",
-        len(fake.work_status.tooltip.splitlines()) == 8 and
+    chk("work_status 逐行挂 11 行结论",
+        len(fake.work_status.tooltip.splitlines()) == 11 and
         "未发起任何网络请求" in fake.work_status.tooltip)
     src = inspect.getsource(dp.DramaPage._run_link_check)
     chk("自检实现里没有起停服务/改端口/发请求的调用",
@@ -362,6 +429,135 @@ def main() -> int:
         hasattr(dp.DramaPage, "_reset_flow") and
         "REMOTE_ENABLED_KEY" in src_all and
         "_run_link_check" in src_all)
+
+    print("\n== 9. P1-A 后台同步：Worker / 浅拷贝 / 主线程零联网 ==")
+    sync_src = inspect.getsource(dp.DramaPage._sync_flow_remote)
+    chk("主线程不再直接调 refresh_remote(self.ctx.settings)",
+        "refresh_remote(self.ctx.settings)" not in sync_src)
+    chk("用 Worker(job) 且传 settings 浅拷贝",
+        "Worker(job)" in sync_src and "dict(self.ctx.settings)" in sync_src)
+    chk("w.done / w.error 都走 connect_guarded",
+        "connect_guarded(w.done" in sync_src and
+        "connect_guarded(w.error" in sync_src and
+        "_on_flow_sync_done" in sync_src)
+    chk("发起前置灰按钮，防重入",
+        "setEnabled(False)" in sync_src)
+    chk("开关未开的零请求早退逻辑仍在",
+        "REMOTE_ENABLED_KEY" in sync_src and
+        "远程下发未开启（默认关闭），未发起任何网络请求" in sync_src)
+
+    def _fake_refresh(snap):
+        # 模拟核心层 fail()/成功分支的 in-place 写入
+        snap["drama_flow_version"] = "1"
+        snap["drama_flow_updated_at"] = "2026-12-18 14:00:00"
+        snap["drama_flow_last_error"] = "拉取流程配置失败（超时），已保留原有配置"
+        return False, "拉取流程配置失败（超时），已保留原有配置", None
+
+    fake2 = _FakeSelf({"drama_flow_remote_enabled": True})
+    _FakeWorker.last = None
+    with mock.patch.object(dp, "Worker", _FakeWorker), \
+         mock.patch.object(dp.drama_flow, "refresh_remote", side_effect=_fake_refresh) as rf, \
+         mock.patch("urllib.request.urlopen",
+                    side_effect=AssertionError("GUI 线程发起了网络请求")):
+        dp.DramaPage._sync_flow_remote(fake2)
+        w = _FakeWorker.last
+        chk("点同步只起 Worker，GUI 线程零联网",
+            w is not None and w.started and fake2.flow_sync_btn.enabled is False)
+        ret = w.fn(w)
+        arg = rf.call_args[0][0]
+        chk("refresh_remote 收到的是 settings 浅拷贝",
+            isinstance(arg, dict) and arg is not fake2.ctx.settings and
+            arg.get("drama_flow_remote_enabled") is True)
+        chk("后台 in-place 写入没污染主线程 settings",
+            "drama_flow_version" not in fake2.ctx.settings and
+            "drama_flow_last_error" not in fake2.ctx.settings)
+    chk("job 返回 ok/reason/三个状态键",
+        isinstance(ret, tuple) and len(ret) == 3 and
+        ret[0] is False and "超时" in ret[1] and
+        set(ret[2]) == {"drama_flow_version", "drama_flow_updated_at",
+                        "drama_flow_last_error"})
+    w.done.slots[0](ret)
+    chk("done 回调在主线程合并状态键、落盘、刷新并恢复按钮",
+        fake2.ctx.settings.get("drama_flow_updated_at") == "2026-12-18 14:00:00" and
+        fake2.ctx.saved >= 1 and fake2.refreshed == 1 and
+        fake2.flow_sync_btn.enabled is True and "超时" in fake2.status.value)
+    fake2.flow_sync_btn.setEnabled(False)
+    w.error.slots[0]("TypeError: boom")
+    chk("error 回调恢复按钮并归一化报错",
+        fake2.flow_sync_btn.enabled is True and fake2.errors and
+        "TypeError" in fake2.errors[0])
+    off = _FakeSelf({})
+    _FakeWorker.last = None
+    with mock.patch.object(dp, "Worker", _FakeWorker), \
+         mock.patch.object(dp.drama_flow, "refresh_remote",
+                           side_effect=AssertionError("开关未开却发了请求")):
+        dp.DramaPage._sync_flow_remote(off)
+    chk("开关默认关闭时不起 Worker、不发请求",
+        _FakeWorker.last is None and
+        "未发起任何网络请求" in off.status.value)
+
+    print("\n== 10. P1-B 三个死接口的生产消费 ==")
+    chk("candidate_urls 有真实调用点（只读自检结论行）",
+        "drama_net.candidate_urls(" in inspect.getsource(dp.chain_check_lines))
+    chk("_RELAY_SPECS 带与端点一致的相对路径",
+        [r[2] for r in dp._RELAY_SPECS] ==
+        ["images/generations", "videos", "audio/speech"])
+    cand = [x for x in lines2 if "候选（只读" in x]
+    chk("三套中转各一行候选地址结论",
+        len(cand) == 3 and all("a.example" in x or "b.example" in x or
+                              "c.example" in x for x in cand))
+    root = dict(full, **{dimg.KEY_BASE: "https://my-gw.example"})
+    root_lines = [x for x in dp.chain_check_lines(root, probes)
+                  if "候选（只读" in x]
+    chk("根地址补出直拼与 /v1 两套候选",
+        "https://my-gw.example/images/generations" in root_lines[0] and
+        "https://my-gw.example/v1/images/generations" in root_lines[0] and
+        "2 条" in root_lines[0], root_lines[0])
+    chk("候选行不写死域名、不上屏 Key、不发请求",
+        all("justoneapi.com" not in x and "socialdatax" not in x and
+            "sk-x" not in x and "k1" not in x for x in cand) and
+        "未发起任何网络请求" in dp.chain_check_lines(full, probes)[-1])
+    empty_cand = [x for x in dp.chain_check_lines({}, probes)
+                  if "候选（只读" in x]
+    chk("base 为空给未配置结论，不造地址不请求",
+        len(empty_cand) == 3 and
+        all("未配置" in x and "不会发起请求" in x for x in empty_cand))
+    chk("prompt_specs_from_flow / prompt_schemes_from_flow 都有真实调用点",
+        "drama_flow.prompt_specs_from_flow(" in src_all and
+        "drama_flow.prompt_schemes_from_flow(" in src_all and
+        "prompt_specs_from_flow(" in inspect.getsource(dp.DramaPage._run_prompts) and
+        "prompt_schemes_from_flow(" in inspect.getsource(dp.DramaPage._build_script_view))
+    chk("模板/方案条数在流程配置卡可见",
+        dp.flow_counts_text(fl.default_flow()) == "模板 6 条 / 方案 4 套" and
+        "flow_counts_text(" in inspect.getsource(dp.DramaPage._build_flow_config_card))
+    base_prompts = dp.DramaPage._run_prompts(_FakePrompts(fl.default_flow()))
+    chk("默认流程下模板基底与内置 PROMPT_DEFAULTS 一致",
+        base_prompts["fix"]["user"] == dp.dsc.PROMPT_DEFAULTS["fix"]["user"] and
+        len(base_prompts) == len(dp.dsc.PROMPT_DEFAULTS))
+    custom_specs = fl.default_flow()
+    custom_specs["prompt_specs"]["fix"]["user"] = "【配置驱动】$text"
+    custom_specs["prompt_schemes"]["cinematic"]["hint"] = "远程注入的方案要求"
+    chk("模板基底改为配置驱动，客户 drama_prompts 仍最高优先",
+        "【配置驱动】" in dp.DramaPage._run_prompts(_FakePrompts(custom_specs))["fix"]["user"] and
+        "客户最高优先" in dp.DramaPage._run_prompts(
+            _FakePrompts(custom_specs, {"fix": {"user": "【客户最高优先】"}}))["fix"]["user"])
+    scheme_prompts = dp.DramaPage._run_prompts(
+        _FakePrompts(custom_specs, scheme="cinematic"))
+    chk("scheme hint 仍取内置版本，远程缓存的 hint 不参与生成",
+        "【创作方案】" in scheme_prompts["polish"]["system"] and
+        "远程注入的方案要求" not in scheme_prompts["polish"]["system"] and
+        dp.dsc.scheme_hint("cinematic") in scheme_prompts["polish"]["system"])
+
+    print("\n== 11. P2-1 阶段计时早退不留陈旧 timer ==")
+    chk("_log_stage_timer 用 pop 且核对阶段名",
+        ".pop(name, None)" in inspect.getsource(dp.DramaPage._log_stage_timer) and
+        "timer.name == name" in inspect.getsource(dp.DramaPage._log_stage_timer))
+    for name in ("_run_script", "_generate_images", "_generate_videos",
+                 "_generate_voice"):
+        body = inspect.getsource(getattr(dp.DramaPage, name))
+        chk(f"{name} 的 StageTimer 建在 require_feature 之后",
+            "require_feature(" in body and "drama_net.StageTimer(" in body and
+            body.index("drama_net.StageTimer(") > body.index("require_feature("))
 
     total = len(PASS) + len(FAIL)
     print(f"\nDRAMA_PAGE_FLOW_TDD_RESULT: {len(PASS)}/{total} passed, {len(FAIL)} failed")
